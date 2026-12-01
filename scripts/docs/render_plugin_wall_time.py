@@ -25,11 +25,18 @@ figures and the full runs it discarded before them. The Method list says that En
 statistics report where its command in the record passes `--stats_text`, and carries the record's
 `loftee_note` where it has one.
 
+A carried engine. A record whose block of one engine holds `carried_from` (`release`, `record`) took that
+engine's times from the plugin wall-time record of an earlier release. The Method list then says that
+each engine ran on a machine of its own, and names the release those times were timed for and the record
+that states them, a file of `docs/concordance-provenance/` that is that release's plugin wall-time record.
+
 Refused, each as one `ERROR: [render_plugin_wall_time] ...` line: no heading or several, two records of
 one release, a record whose `release` is not `vX.Y.Z`, a page without the two marker lines in order, a record without a field the section reads, a
 cell without a run of an engine on an architecture, a timed run of zero seconds or fewer, run counts the
-Method list has no words for, and engines that differ in `--fork` or `--buffer_size`. The same tree gives
-the same bytes. Stdlib only.
+Method list has no words for, engines that differ in `--fork` or `--buffer_size`, a `carried_from` that
+names no release and record file, one on both engines or on vep-rs, one that names a release not before
+the record's own, and a carried record the tree does not hold as that release's or that carries the
+engine's times itself. The same tree gives the same bytes. Stdlib only.
 
 usage: render_plugin_wall_time.py [--repo DIR] [--check]
 
@@ -55,8 +62,12 @@ KIND = "plugin-walltime"
 BEGIN, END = "<!-- plugin-wall-time: begin -->", "<!-- plugin-wall-time: end -->"
 HEADING = re.compile(r"^## Current release: v(\d+\.\d+\.\d+)\s*$", re.MULTILINE)
 RELEASE = re.compile(r"v\d+\.\d+\.\d+")
+# A record's file name as `carried_from` states it: a name of the records directory, never a path.
+RECORD_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 # The engines in column order, and the architectures as the release's results page names them.
 ENGINES = ("vep-rs", "ensembl-vep")
+# The engine a release times for itself: the release a record states is its version, so its times are the record's own.
+RELEASE_ENGINE = "vep-rs"
 ARCH_LABELS = {"arm64": "ARM", "x86_64": "x86"}
 # The headings of this page and of the release's results page that the section's links name.
 AGREEMENT_LINK = "[Agreement by plugin](#agreement-by-plugin)"
@@ -197,6 +208,46 @@ def discarded_words(engine_block: dict, engine: str, name: str) -> str:
     return ", after one discarded full run" if discarded == 1 else f", after {discarded} discarded full runs"
 
 
+def carried_engine(engines, name: str) -> tuple[str, dict] | None:
+    """The engine whose times the record took from an earlier release's record, with that record's `release`
+    and file name, or None for a record whose engines were both timed for its own release."""
+    carried = [engine for engine in ENGINES if isinstance(engines, dict) and isinstance(engines.get(engine), dict) and "carried_from" in engines[engine]]
+    if not carried:
+        return None
+    if len(carried) > 1:
+        fail(f"{name}: both engines carry their times from another record; one engine is timed for the release")
+    if carried[0] == RELEASE_ENGINE:
+        fail(f"{name}: {RELEASE_ENGINE} carries its times from another record; the release's own engine is timed for the release")
+    source = engines[carried[0]]["carried_from"]
+    release, record = (source.get(key) if isinstance(source, dict) else None for key in ("release", "record"))
+    if not isinstance(release, str) or not RELEASE.fullmatch(release) or not isinstance(record, str) or not RECORD_FILE.fullmatch(record):
+        fail(f"{name}: `carried_from` of {carried[0]} does not name a release vX.Y.Z and a record's file name")
+    return carried[0], {"release": release, "record": record}
+
+
+def hold_carried_record(repo: Path, name: str, record: dict) -> None:
+    """Refuse a record that carries an engine's times from a release that is not before its own, from a file
+    the tree does not hold as the plugin wall-time record of the release it names, or from a record that
+    carries that engine's times itself."""
+    carried = carried_engine(record.get("engines"), name)
+    if carried is None:
+        return
+    engine, source = carried
+    if release_number(source["release"][1:]) >= release_number(record["release"][1:]):
+        fail(f"{name}: the times of {engine} are carried from the record of {source['release']}, which is no release before {record['release']}")
+    path = repo / RECORDS / source["record"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or data.get("record") != KIND or data.get("release") != source["release"]:
+        fail(f"{name}: the times of {engine} are carried from {RECORDS}/{source['record']}, "
+             f"which is not the plugin wall-time record of {source['release']} in this tree")
+    timed = data["engines"].get(engine) if isinstance(data.get("engines"), dict) else None
+    if not isinstance(timed, dict) or "carried_from" in timed:
+        fail(f"{name}: the times of {engine} are carried from {RECORDS}/{source['record']}, which does not time {engine} itself")
+
+
 def class_label(arch: dict, name: str) -> str:
     """A machine class with its architecture and processor: `c9gd.8xlarge` (ARM Graviton5)."""
     label = ARCH_LABELS.get(field(arch, "arch", f"{name}, `arches`"))
@@ -257,11 +308,20 @@ def section(name: str, record: dict) -> list[str]:
                 tables.append("| " + " | ".join([row_label(cell), *figures, ratio]) + " |")
 
     fork, buffer_size = shared_option(engines, "--fork", name), shared_option(engines, "--buffer_size", name)
+    carried = carried_engine(engines, name)
+    machines = "both engines ran on one machine" if carried is None else "each engine ran on a machine of its own"
     method = [
-        f"For a row and architecture both engines ran on one machine: {classes}, {vcpus.pop()} vCPU with local NVMe.",
+        f"For a row and architecture {machines}: {classes}, {vcpus.pop()} vCPU with local NVMe.",
         f"Each engine ran with `--fork {fork}` and `--buffer_size {buffer_size}`.",
         "The timed span is the engine's process alone.",
     ]
+    if carried is not None:
+        engine, source = carried
+        timed = next(other for other in ENGINES if other != engine)
+        method.append(
+            f"{engines[engine]['name']}'s times are the ones timed for {engines[timed]['name']} {source['release'][1:]} on the same rows, "
+            f"inputs and machine classes, which [`{RECORDS}/{source['record']}`](../concordance-provenance/{source['record']}) states."
+        )
     for engine in ENGINES:
         runs = f"{run_words(cells, arch_ids, engine, name)}{discarded_words(engines[engine], engine, name)}"
         method.append(f"{engines[engine]['name']}'s figure is {runs}.")
@@ -290,6 +350,8 @@ def build(repo: Path) -> tuple[str, str]:
     if len(marks) != 2 or lines[marks[0]] != BEGIN or lines[marks[1]] != END:
         fail(f"{PAGE} does not hold one `{BEGIN}` line followed by one `{END}` line")
     found = release_record(repo, version)
+    if found:
+        hold_carried_record(repo, *found)
     body = section(*found) if found else []
     inner = [""] + body + [""] if body else []
     return "\n".join(lines[: marks[0] + 1] + inner + lines[marks[1] :]), found[1]["release"][1:] if found else version

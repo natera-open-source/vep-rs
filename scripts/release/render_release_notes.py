@@ -291,8 +291,12 @@ PLUGIN_CAPTION = (
 )
 NOT_PORTED_SENTENCE = (
     "vep-rs supports {supported} of the {total} Ensembl VEP plugins in its support table. The {not_ported} it does "
-    "not port are counted by reason below; the plugin results page, `docs/benchmarks/plugins.md`, names each one."
+    "not port are counted by reason below; {named} names each one."
 )
+# The first version whose tree holds the results pages under `docs/benchmarks/`, where the plugin results page
+# names each plugin not ported; the tree of a version before it names them in the README.
+RESULTS_PAGES_FIRST = (1, 1, 0)
+NOT_PORTED_NAMED = {False: "the README", True: "the plugin results page, `docs/benchmarks/plugins.md`,"}
 
 
 def fail(message: str) -> None:
@@ -418,6 +422,11 @@ def opens_with_highlights(version: str) -> bool:
 def names_builds(version: str) -> bool:
     """Whether the downloads of `version` carry a build's name: every version from BUILD_NAMES_FIRST on."""
     return version_numbers(version) >= BUILD_NAMES_FIRST
+
+
+def has_results_pages(version: str) -> bool:
+    """Whether the tree of `version` holds the results pages: every version from RESULTS_PAGES_FIRST on."""
+    return version_numbers(version) >= RESULTS_PAGES_FIRST
 
 
 def measured_cpu(version: str) -> dict[str, str]:
@@ -1410,9 +1419,11 @@ def plugin_table(block: dict) -> tuple[list[str], int]:
     return table, len({label.partition(" (")[0] for label, _ in figures})
 
 
-def not_ported_table(block: dict, scored: int) -> tuple[str, list[str]]:
+def not_ported_table(block: dict, scored: int, version: str) -> tuple[str, list[str]]:
     """The sentence and the table of plugins not ported of a `plugin_concordance` block: one row per group of
     `not_ported.groups` in the block's order, its `label` and `count`, and a total row; no plugin is named.
+    The sentence closes on where each one is named in the tree of `version`: the plugin results page from
+    RESULTS_PAGES_FIRST on, the README before it.
     The sentence's three numbers are `support.read`, `not_ported.of`, the plugins the support table lists,
     and the sum of the groups' counts, the plugins not ported. Refused by name: a `support.read` and a sum of
     the groups that do not give `not_ported.of`, and a `support.read` that is not `scored`, the plugins the
@@ -1437,10 +1448,11 @@ def not_ported_table(block: dict, scored: int) -> tuple[str, list[str]]:
     if supported != scored:
         fail(f"{PLUGINS}.support reads {supported} plugins and the rows score {scored}")
     table.append(f"| Total | {total} |")
-    return NOT_PORTED_SENTENCE.format(supported=supported, total=listed, not_ported=total), table
+    named = NOT_PORTED_NAMED[has_results_pages(version)]
+    return NOT_PORTED_SENTENCE.format(supported=supported, total=listed, not_ported=total, named=named), table
 
 
-def plugin_blocks(release: dict, reference: str) -> list[str]:
+def plugin_blocks(release: dict, reference: str, version: str) -> list[str]:
     """The blocks a `plugin_concordance` block of the release record adds after the structural-variant F1
     table: the plugin table under its caption, then the sentence and the table of plugins not ported. A
     record without the block adds nothing. Refused by name: a block that is not an object, and one whose
@@ -1454,7 +1466,7 @@ def plugin_blocks(release: dict, reference: str) -> list[str]:
     if ensembl_vep != reference:
         fail(f"{PLUGINS} names Ensembl VEP {ensembl_vep!r}; the records' perl_reference blocks name {reference}")
     table, scored = plugin_table(block)
-    sentence, not_ported = not_ported_table(block, scored)
+    sentence, not_ported = not_ported_table(block, scored, version)
     return [PLUGIN_CAPTION, "\n".join(table), sentence, "\n".join(not_ported)]
 
 
@@ -1677,7 +1689,7 @@ def six_dataset_blocks(
         "## Concordance and wall time", caption, "\n".join(rows),
         *compressed_output_blocks(population, population_labels, version),
         sv_caption, "\n".join(sv),
-        *plugin_blocks(release, reference),
+        *plugin_blocks(release, reference, version),
     ]
 
 

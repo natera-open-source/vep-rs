@@ -2046,6 +2046,24 @@ def test_the_committed_home_page_is_the_page_its_records_give(capsys):
     assert capsys.readouterr().out == f"docs/index.md is the page the records of v{version} give\n"
 
 
+def largest_fold(cell):
+    """The largest of the figures a README table cell writes with `x`, without its thousands separators, or
+    None for a cell that writes none. In the speed row it is the upper end of the range per dataset, or the
+    figure of a run with compressed output that the row leads with where that one is larger."""
+    folds = [figure.replace(",", "") for figure in re.findall(r"(\d[\d,.]*)x\b", cell)]
+    return max(folds, key=float) if folds else None
+
+
+def test_the_largest_figure_of_a_speed_row_is_the_upper_end_of_its_range_or_a_larger_lead():
+    ranged = " 434x faster on ARM (Graviton9), 311x on x86; 278x to 440x per population dataset    "
+    led = (" Up to 1,637x faster on Cohort A v7.1 with compressed output on ARM (Graviton9), 396x on x86; "
+           "with plain output 488x on ARM and 361x on x86, 300x to 630x per population dataset ")
+    assert largest_fold(ranged) == "440"
+    assert largest_fold(led) == "1637"
+    assert largest_fold(" 11.0x faster on ARM, 8.5x on x86; 4.9x to 19.4x per population dataset ") == "19.4"
+    assert largest_fold(" Made-up default, VCF, JSON on x86 ") is None
+
+
 def test_the_committed_home_page_states_the_figures_of_the_readme_rows():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     page = (ROOT / "docs" / "index.md").read_text(encoding="utf-8")
@@ -2054,8 +2072,7 @@ def test_the_committed_home_page_states_the_figures_of_the_readme_rows():
         pytest.skip("the README has neither the speed row nor the whole-genome row")
     rows, stated = {}, {}
     if speed is not None:
-        upper = re.findall(r" to (\d[\d,.]*)x per (?:population )?dataset", speed)
-        rows["speed number"] = [figure.replace(",", "") for figure in upper]
+        rows["speed number"] = [fold for fold in [largest_fold(speed)] if fold is not None]
         stated["speed number"] = [figure.replace(",", "") for figure in re.findall(r"(\d[\d,]*) times faster than Ensembl VEP", page)]
     if genome is not None:
         figures = r"(\d[\d,]*) variants\b.*?\b(\d[\d,]*) s on one ARM machine"
@@ -2134,6 +2151,95 @@ def test_the_variants_the_seconds_and_the_speed_number_carry_thousands_separator
     page = home_page(home_tree(tmp_path, datasets=(home_dataset(arm=(3086000, 1234.4)), COHORT_B)))
     assert " runs up to 2,500 times faster than Ensembl VEP " in page
     assert home_reasons(page)[0].endswith(", 4,321,987 variants, annotates in 1,234 s on one ARM machine.")
+
+
+COMPRESSED_BLOCK = "compressed_output_wall_time"
+
+
+def home_compressed(arm=(9000, 25), x86=(9000, 40), dataset="gnomad_v4.1_genomes", parts=("ensembl_vep", "vep_rs")):
+    """A population record's block of wall times with compressed output on one dataset: `arm` and `x86` give
+    the sums of Ensembl VEP and of vep-rs on that architecture, and `parts` the tools the block times."""
+    def rows(engine):
+        return [{"dataset": dataset, "arch": arch, "sum_of_cell_medians_sec": sums[engine]} for arch, sums in (("arm64", arm), ("x86_64", x86))]
+
+    return {"dataset": dataset, "arguments": "--made-up-compression"} | {part: {"per_dataset": rows(index)} for index, part in enumerate(parts)}
+
+
+def with_compressed(block, datasets=HOME_DATASETS):
+    """The provenance files of a tree whose population record holds `block` beside its plain wall times."""
+    return {POPULATION_RECORD: home_population(datasets) | {COMPRESSED_BLOCK: block}}
+
+
+def test_the_speed_number_counts_the_quotients_with_compressed_output_where_the_record_holds_them(tmp_path):
+    row = "{}.{}.per_dataset[dataset={}, arch={}].sum_of_cell_medians_sec"
+
+    def speed(case, block=None):
+        """The page's speed number, its keys and its rule on a tree whose record holds `block`, or none."""
+        repo = home_tree(tmp_path / case, records=None if block is None else with_compressed(block))
+        text, _, key, rule = home_build(repo)[2]["speed-up"]
+        assert f" runs up to {text} times faster than Ensembl VEP " in home_page(repo)
+        # The first reason states the plain sum of the dataset it names, whatever the block holds.
+        assert home_reasons(home_page(repo))[0].endswith(" annotates in 20 s on one ARM machine.")
+        return text, key, rule
+
+    def keys(block, dataset, arch):
+        return f"{row.format(block, 'ensembl_vep', dataset, arch)} / {row.format(block, 'vep_rs', dataset, arch)}"
+
+    plain = keys("wall_time", "gnomad_v4.1_genomes", "arm64")
+    # A record without the block: the largest quotient of the plain sums, 600 over 20.
+    assert speed("none") == ("30", plain, "the largest quotient over the datasets and arm64 and x86_64, 30.000, rounded half up, thousands separators")
+    # A record with the block: its quotients, one an architecture on its one dataset, are counted, and the larger
+    # of them is the figure where it is above every plain quotient: 9,000 over 25 on arm64, 2,000 over 40 on x86_64.
+    counted = "the largest quotient over the datasets and arm64 and x86_64, with plain output and with the compressed output of {}, {}, rounded half up, thousands separators"
+    assert speed("arm", home_compressed()) == ("360", keys(COMPRESSED_BLOCK, "gnomad_v4.1_genomes", "arm64"), counted.format("gnomad_v4.1_genomes", "360.000"))
+    assert speed("x86", home_compressed(arm=(700, 25), x86=(2000, 40))) == (
+        "50", keys(COMPRESSED_BLOCK, "gnomad_v4.1_genomes", "x86_64"), counted.format("gnomad_v4.1_genomes", "50.000"))
+    # The block's dataset is the one it names, whichever the page's first reason reads.
+    assert speed("other", home_compressed(dataset="cohort_b_genomes")) == (
+        "360", keys(COMPRESSED_BLOCK, "cohort_b_genomes", "arm64"), counted.format("cohort_b_genomes", "360.000"))
+    # Quotients of the block that are below the largest plain one, or equal to it, leave the figure to the plain sums.
+    assert speed("below", home_compressed(arm=(500, 25), x86=(800, 40))) == ("30", plain, counted.format("gnomad_v4.1_genomes", "30.000"))
+    assert speed("equal", home_compressed(arm=(750, 25), x86=(800, 40))) == ("30", plain, counted.format("gnomad_v4.1_genomes", "30.000"))
+
+
+def test_a_compressed_output_block_without_ensembl_veps_part_gives_the_page_of_a_record_without_the_block(tmp_path):
+    without = home_tree(tmp_path / "without")
+    block = home_compressed(parts=("previous_release", "vep_rs"))
+    held = home_tree(tmp_path / "held", records=with_compressed(block))
+    assert home_page(held) == home_page(without)
+    assert home_build(held)[2]["speed-up"] == home_build(without)[2]["speed-up"]
+
+
+def a_block_that_is_a_list(record):
+    record[COMPRESSED_BLOCK] = [record[COMPRESSED_BLOCK]]
+
+
+def a_row_twice(record):
+    rows = record[COMPRESSED_BLOCK]["ensembl_vep"]["per_dataset"]
+    rows.append(dict(rows[0]))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (a_block_that_is_a_list, f"{COMPRESSED_BLOCK} is not an object"),
+        (lambda record: record[COMPRESSED_BLOCK].pop("dataset"), f"{COMPRESSED_BLOCK} carries no dataset"),
+        (lambda record: record[COMPRESSED_BLOCK].pop("vep_rs"), f"{COMPRESSED_BLOCK} carries no vep_rs"),
+        (lambda record: record[COMPRESSED_BLOCK]["ensembl_vep"].pop("per_dataset"), f"{COMPRESSED_BLOCK}.ensembl_vep carries no per_dataset"),
+        (lambda record: record[COMPRESSED_BLOCK]["vep_rs"]["per_dataset"].pop(),
+         f"{COMPRESSED_BLOCK}.vep_rs.per_dataset has no row of gnomad_v4.1_genomes on x86_64"),
+        (a_row_twice, f"{COMPRESSED_BLOCK}.ensembl_vep.per_dataset times gnomad_v4.1_genomes on arm64 twice"),
+        (lambda record: record[COMPRESSED_BLOCK]["vep_rs"]["per_dataset"][0].update(sum_of_cell_medians_sec=0),
+         f"{COMPRESSED_BLOCK}.vep_rs.per_dataset[0] carries sum_of_cell_medians_sec that is not a positive number: 0"),
+    ],
+    ids=["no-object", "no-dataset", "no-part-of-the-released-tool", "a-part-without-rows", "no-row-of-an-architecture", "a-row-twice", "a-sum-of-zero"],
+)
+def test_a_compressed_output_block_the_speed_number_cannot_be_read_from_is_refused_in_one_line(tmp_path, change, message):
+    files = with_compressed(home_compressed())
+    change(files[POPULATION_RECORD])
+    with pytest.raises(SystemExit) as excinfo:
+        home_page(home_tree(tmp_path, records=files))
+    assert excinfo.value.code == f"ERROR: [render_home_page] {PROVENANCE}/{POPULATION_RECORD} {message}"
 
 
 def test_the_count_word_counts_the_population_datasets_and_the_two_clinvar_cells(tmp_path):
@@ -2244,7 +2350,10 @@ def test_the_page_is_built_from_the_values_file_the_figure_script_writes(tmp_pat
     assert document["caption_short"] == lead
     assert document["caption"].startswith(f"**{lead}** ")
     assert document["alt_text"] == f"Four panels comparing {released} and {comparator} against {reference}: {FOUR_PANELS}."
-    for panel_id, clause, panel_note in zip("abcd", (PANEL_A, PANEL_B, PANEL_C, PANEL_D), document["panel_notes"], strict=True):
+    assert list(dict.fromkeys(note[1] for note in document["panel_notes"])) == list("abcd")
+    for panel_id, clause in zip("abcd", (PANEL_A, PANEL_B, PANEL_C, PANEL_D), strict=True):
+        # A panel's first note opens with the clause; the plugin panel's further notes open with its letter alone.
+        panel_note = next(note for note in document["panel_notes"] if note.startswith(f"({panel_id}) "))
         opening = f"({panel_id}) {clause[0].upper()}{clause[1:]}"
         assert f" {opening}" in document["caption"]
         assert panel_note.startswith(opening)
@@ -2263,7 +2372,10 @@ def test_the_page_counts_five_panels_from_a_values_file_whose_release_record_hol
     # the README opens as the page's does and words the fifth panel in fewer words.
     first_four = f"Five panels comparing {released} and {comparator} against {reference}: {PANEL_A}, {PANEL_B}, {PANEL_C}, {PANEL_D} and "
     assert document["alt_text"].startswith(first_four)
-    for panel_id, clause, panel_note in zip("abcde", (PANEL_A, PANEL_B, PANEL_C, PANEL_D, PANEL_E), document["panel_notes"], strict=True):
+    assert list(dict.fromkeys(note[1] for note in document["panel_notes"])) == list("abcde")
+    for panel_id, clause in zip("abcde", (PANEL_A, PANEL_B, PANEL_C, PANEL_D, PANEL_E), strict=True):
+        # A panel's first note opens with the clause; the plugin panel's further notes open with its letter alone.
+        panel_note = next(note for note in document["panel_notes"] if note.startswith(f"({panel_id}) "))
         opening = f"({panel_id}) {clause[0].upper()}{clause[1:]}"
         assert f" {opening}" in document["caption"]
         assert panel_note.startswith(opening)

@@ -3505,6 +3505,29 @@ def plugin_repo(tmp_path: Path, edit=None) -> Path:
     return repo
 
 
+def test_the_sentence_on_the_plugins_not_ported_names_the_page_that_holds_them_in_the_tree_of_the_version() -> None:
+    spec = importlib.util.spec_from_file_location("render_release_notes", SCRIPT)
+    renderer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(renderer)
+    assert [renderer.has_results_pages(v) for v in ("0.3.2", "1.0.0", "1.1.0", "1.1.1", "1.10.0", "2.0.0")] == [
+        False, False, True, True, True, True]
+    block = plugin_block()
+    counted = "vep-rs supports 31 of the 87 Ensembl VEP plugins in its support table. The 56 it does not port are counted by reason below; "
+    # A version from 1.1.0 names the plugin results page, which its tree holds; a version before it the README.
+    with_pages, table = renderer.not_ported_table(block, 31, PLAIN_VERSION)
+    assert with_pages == f"{counted}the plugin results page, `docs/benchmarks/plugins.md`, names each one."
+    before, same_table = renderer.not_ported_table(block, 31, "1.0.0")
+    assert before == f"{counted}the README names each one." and same_table == table and table[-1] == "| Total | 56 |"
+    assert "README" not in with_pages and "docs/benchmarks" not in before
+    # The page carries the sentence of its version: the plugin blocks of a release record under each version.
+    release = {"plugin_concordance": block}
+    assert renderer.plugin_blocks(release, block["ensembl_vep"], PLAIN_VERSION)[2] == with_pages
+    assert renderer.plugin_blocks(release, block["ensembl_vep"], VERSION)[2] == before
+    # The page the sentence names is one the tree holds, with the section that lists the plugins by reason.
+    named = ROOT / "docs" / "benchmarks" / "plugins.md"
+    assert named.is_file() and "\n## Plugins not ported, by reason\n" in named.read_text(encoding="utf-8")
+
+
 def expected_plugin_table(block: dict) -> list[str]:
     """The plugin table over a block: one row per label and kind of data in the block's order, each figure from
     the row's integer counts with the fractions module."""
@@ -3535,7 +3558,7 @@ def test_a_plugin_block_renders_the_plugin_table_and_the_plugins_not_ported_afte
     ]
     sentence = (
         "vep-rs supports 31 of the 87 Ensembl VEP plugins in its support table. The 56 it does not port are counted "
-        "by reason below; the plugin results page, `docs/benchmarks/plugins.md`, names each one."
+        "by reason below; the README names each one."
     )
     assert sum(g["count"] for g in block["not_ported"]["groups"]) == NOT_PORTED and "count" not in block["not_ported"]
     assert section == "\n\n".join([six_dataset, PLUGIN_CAPTION, "\n".join(table), sentence, "\n".join(reasons)])

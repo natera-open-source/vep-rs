@@ -148,7 +148,9 @@ Variation files are read per chromosome as needed, and an identifier input holds
 
 For a lower peak on an indexed input above that size, `--prewarm_ahead 1` loads only the next chromosome ahead, as a smaller file does: a coordinate-sorted input then holds the chromosome it is reading and the next one. `--prewarm_ahead 0` loads none ahead, and under either count the run can be slower ([Runtime](../cli/cache-species-runtime.md#runtime)).
 
-The README's Peak memory row is the largest per-chromosome median of the release measurement, one chromosome per input file at 16 threads. A coordinate-sorted whole genome in one input file releases each chromosome as the input leaves it. The release page states the measured peak of gnomAD v4.1 GRCh38 as a single file per architecture, beside the per-dataset peaks of its wall-time table; the README's provenance records carry each cell's peak.
+A run with many plugins at once lowers its peak memory by about 2 GiB under `--pipeline_depth 2`: a pipeline stage then holds 2 batches ahead of the next one, where the built-in depth is 8 ([Runtime](../cli/cache-species-runtime.md#runtime)).
+
+The README's Peak memory row is the largest per-chromosome median of the release measurement, one chromosome per input file at 16 threads. A coordinate-sorted whole genome in one input file releases each chromosome as the input leaves it. The release page states the measured peak of gnomAD v4.1 GRCh38 as a single file per architecture, beside the per-dataset peaks of its wall-time table; the [provenance records](../benchmarks/provenance.md#records) carry each cell's peak.
 
 The allocator keeps the memory a run frees and reuses it, returning none to the operating system before the run ends, so resident memory does not fall when a chromosome is released. The environment variable `MIMALLOC_PURGE_DELAY` sets the milliseconds the allocator waits before it returns freed memory instead. A build without the default `mimalloc` feature runs on the system allocator, which the variable does not reach.
 

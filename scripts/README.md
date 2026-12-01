@@ -585,6 +585,15 @@ What the rows leave out:
   line of a code block over 80 characters fails a page of the site and no README file, in whose
   row it is counted. The script's `WORD_CAPS` gives four long reference README files and one
   page a word ceiling of their own.
+- `render_release_figure.py` also reads a comparator's dataset record that states another release,
+  carried forward. Such a record holds the comparator at the version the population record states,
+  and is scored against the image and digest the release record names for its reference. Of two
+  dataset records the release reads for one run of a comparator, the one with the later `date` is
+  read.
+- `render_plugin_wall_time.py`, for a record that carries one engine's times from an earlier
+  release's record (`carried_from`), names that release and that record in the Method list. The
+  tree must hold the record named, and `test_render_plugin_wall_time.py` holds the committed
+  record's carried times to it.
 
 ## divergences/
 

@@ -6,31 +6,31 @@
 
 Documentation: https://natera-open-source.github.io/vep-rs/
 
-vep-rs is a fast, memory-efficient Rust reimplementation of Ensembl VEP, the Variant Effect Predictor, for VCF variant annotation. It is a drop-in replacement for Ensembl VEP: it takes VEP's inputs and flags, writes VEP's consequence vocabulary in VEP's output formats, and annotates population-scale callsets up to 440 times faster than Ensembl VEP.
+vep-rs is a fast, memory-efficient Rust reimplementation of Ensembl VEP, the Variant Effect Predictor, for VCF variant annotation. It is a drop-in replacement for Ensembl VEP: it takes VEP's inputs and flags, writes VEP's consequence vocabulary in VEP's output formats, and annotates population-scale callsets up to 637 times faster than Ensembl VEP.
 
 In this README, "Ensembl VEP" is the reference implementation, `ensemblorg/ensembl-vep`, written in Perl; unqualified, it means release 116.3. The accompanying paper calls the same engine "VEP".
 
-![Five panels comparing vep-rs v1.0.0 and fastVEP v0.6.2 against Ensembl VEP 116.3: raw F1 per dataset, wall time per dataset and architecture, raw F1 per plugin, the plugins each tool reads and the ready-made Ensembl VEP caches checked.](docs/assets/comparison.png)
+![Five panels comparing vep-rs v1.1.0 and fastVEP v0.6.2 against Ensembl VEP 116.3: raw F1 per dataset, wall time per dataset and architecture, raw F1 per plugin, the plugins each tool reads and the ready-made Ensembl VEP caches checked.](docs/assets/comparison.png)
 
-*vep-rs v1.0.0 against Ensembl VEP 116.3, with fastVEP v0.6.2 as comparator. [What each panel shows](docs/benchmarks/current-release.md#the-figure).*
+*vep-rs v1.1.0 against Ensembl VEP 116.3, with fastVEP v0.6.2 as comparator. [What each panel shows](docs/benchmarks/current-release.md#the-figure).*
 
 ## Why vep-rs instead of Ensembl VEP or fastVEP
 
 vep-rs is measured on whole genomes against Ensembl VEP and against the comparator, fastVEP, whose documentation describes it as "A high-performance Variant Effect Predictor written in Rust". F1 is the agreement of a tool's annotations with Ensembl VEP's, 1 being every annotation alike.
 
-|                                  | vep-rs v1.0.0                                                                       |
-| -------------------------------- | ----------------------------------------------------------------------------------- |
-| **Speed vs Ensembl VEP 116.2**   | 434x faster on ARM (Graviton5), 311x on x86; 278x to 440x per population dataset    |
-| **Speed vs fastVEP v0.6.2**      | 11.0x faster on ARM, 8.5x on x86; 4.9x to 19.4x per population dataset              |
-| **All of gnomAD v4.1**           | 759,336,320 variants, 24 chromosomes: 581 s on one ARM machine, 817 s on x86        |
-| **Peak memory**                  | At most 2.9 GB RSS on any chromosome                                                |
-| **Concordance with Ensembl VEP** | Adjusted F1 1.000000000 on all six whole-genome datasets, raw F1 0.999996637 pooled |
-| **Plugins**                      | 31 of the 87 Ensembl VEP plugins built in ([support table](docs/plugins.md#support-table)); your own plugins load as dynamic libraries |
-| **Output formats**               | VEP default, VCF, JSON, Tab, typed Parquet                                          |
-| **Threading**                    | `--fork N`; every logical CPU up to 32 by default                                   |
+|                                  | vep-rs v1.1.0                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Speed vs Ensembl VEP 116.3**   | Up to 637x faster on gnomAD v4.1 with compressed output on ARM (Graviton5), 396x on x86; with plain output, 488x on ARM and 361x on x86 over the four population datasets together, 300x to 630x per dataset |
+| **Speed vs fastVEP v0.6.2**      | 12.0x faster on ARM, 9.8x on x86; 5.6x to 21.4x per population dataset                                                                                                                                       |
+| **All of gnomAD v4.1**           | 759,336,320 variants, 24 chromosomes: 537 s on one ARM machine, 691 s on x86                                                                                                                                 |
+| **Peak memory**                  | At most 4.0 GB RSS on any chromosome                                                                                                                                                                         |
+| **Concordance with Ensembl VEP** | Adjusted F1 1.000000000 on all six whole-genome datasets, raw F1 0.999996637 pooled                                                                                                                          |
+| **Plugins**                      | 31 of the 87 Ensembl VEP plugins built in ([support table](docs/plugins.md#support-table)); your own plugins load as dynamic libraries                                                                       |
+| **Output formats**               | VEP default, VCF, JSON, Tab, typed Parquet                                                                                                                                                                   |
+| **Threading**                    | `--fork N`; every logical CPU up to 32 by default                                                                                                                                                            |
 
 - **Concordance.** vep-rs matches Ensembl VEP exactly except for the documented divergences, which the adjusted F1 sets aside; each is traced to Ensembl VEP's source and reproducible from the variant that shows it ([intended divergences](docs/intended-divergences.md)).
-- **Measured on whole genomes.** Speed is measured on four population datasets against Ensembl VEP 116.2's wall times, and concordance on those plus two ClinVar releases against 116.3, 1,188,425,523 variants in all ([results](docs/benchmarks/current-release.md), [method](docs/benchmarks/method.md)).
+- **Measured on whole genomes.** Speed is measured on four population datasets against Ensembl VEP 116.3's wall times, and concordance on those plus two ClinVar releases against 116.3, 1,188,425,523 variants in all ([results](docs/benchmarks/current-release.md), [method](docs/benchmarks/method.md)).
 - **Beyond human.** vep-rs is verified by concordance against Ensembl VEP 116.3 on human GRCh37 and GRCh38 and on 35 other species, among them mouse, fruit fly, Arabidopsis thaliana and yeast ([other species](docs/cache-species.md), [supported genomes](docs/supported-genomes.md)).
 
 ### What "drop-in" means
@@ -87,11 +87,11 @@ For a run on another genome, [Other species](docs/cache-species.md) gives a work
 
 Real data needs a JSON transcript cache, built natively with `vep-cache-builder` or converted from an Ensembl VEP cache. Then run the VEP command you already use, with `--json_cache` naming the cache directory. The [Quick start](docs/getting-started/quick-start.md) page gives the cache-builder command, the annotation command and the plugin and HGVS options. [Cache setup](docs/cache-setup.md) explains each input of the cache build.
 
-## Current release: v1.0.0
+## Current release: v1.1.0
 
 - **Agreement:** adjusted F1 1.000000000 against Ensembl VEP 116.3 on all six whole-genome datasets ([tables](docs/benchmarks/current-release.md#agreement-with-ensembl-vep)).
-- **Speed:** 278 to 440 times faster than Ensembl VEP 116.2 per population dataset ([tables](docs/benchmarks/current-release.md#wall-time)).
-- **Against fastVEP v0.6.2:** 4.9 to 19.4 times faster per population dataset ([tables](docs/benchmarks/current-release.md#wall-time)).
+- **Speed:** up to 637 times faster than Ensembl VEP 116.3 on gnomAD v4.1 with compressed output on ARM ([tables](docs/benchmarks/current-release.md#wall-time)).
+- **Against fastVEP v0.6.2:** 5.6 to 21.4 times faster per population dataset ([tables](docs/benchmarks/current-release.md#wall-time)).
 - **Plugins:** adjusted F1 1.000000000 on each of the 31 supported plugins ([plugin results](docs/benchmarks/plugins.md)).
 - **How it was measured:** machines, datasets and protocol ([method](docs/benchmarks/method.md)); the record behind each number ([provenance](docs/benchmarks/provenance.md)).
 

@@ -347,10 +347,23 @@ def marks(row: dict) -> dict:
     return {(v["tool"], v["kind"]): v["value"] for v in row["values"]}
 
 
+def notes_of(document: dict, panel_id: str) -> list[str]:
+    """A panel's notes among the values file's `panel_notes`, which hold the panels' notes in panel order, each
+    opening with its panel's letter: every panel has a first note, and the plugin panel may have further ones."""
+    letters = [note[:4] for note in document["panel_notes"]]
+    assert list(dict.fromkeys(letters)) == [f"({p['id']}) " for p in document["panels"]]
+    assert all(letters.count(f"({p['id']}) ") == 1 for p in document["panels"] if p["id"] != "c")
+    return [note for note in document["panel_notes"] if note.startswith(f"({panel_id}) ")]
+
+
 def note_of(document: dict, panel_id: str) -> str:
-    """A panel's note among the values file's `panel_notes`, which hold one note a panel in panel order."""
-    assert len(document["panel_notes"]) == len(document["panels"])
-    return dict(zip((p["id"] for p in document["panels"]), document["panel_notes"]))[panel_id]
+    """A panel's first note."""
+    return notes_of(document, panel_id)[0]
+
+
+def letters_of(document: dict, width: int = 4) -> list[str]:
+    """The opening of each panel's notes, each once, in the notes' order: the letter in its parentheses."""
+    return list(dict.fromkeys(note[:width] for note in document["panel_notes"]))
 
 
 def measured(text: str) -> tuple[int, list[int]]:
@@ -748,8 +761,17 @@ def test_one_sentence_of_the_caption_says_which_datasets_the_rows_of_each_tool_c
     sentence = COVERAGE.format(grch38="Population A")
     caption = document["caption"]
     assert caption.count(sentence) == 1 and caption.count("On a row of a plugin verified on real data") == 1
-    # It follows the groups' clauses, which leave the datasets to it, and stands in the caption alone.
-    assert not any("summed over" in note for note in document["panel_notes"])
+    # It follows the groups' clauses, which leave the datasets to it. The plugin panel's first note leaves it out
+    # and its second is that sentence alone, cut into a sentence a tool and one for the builds' datasets: the
+    # sentences on the panel's rows, which name plugins scored on synthetic fixtures, open a note of their own, and
+    # so does the sentence on the row whose entry names a class that is not applied.
+    assert not any("summed over" in note for note in (note_of(document, "c"), *(n for panel_id in "abd" for n in notes_of(document, panel_id))))
+    assert notes_of(document, "c")[1] == (
+        "(c) On a row of a plugin verified on real data, vep-rs's counts are summed over the genome-wide ClinVar dataset of the row's genome "
+        "build and whole-genome population datasets of that build, except on gnomADMt GRCh38 (ClinVar alone). fastVEP's counts are of the "
+        "genome-wide ClinVar dataset of the row's genome build alone. For vep-rs, the population datasets of a build are GRCh37: Population B; "
+        "GRCh38: Population A.")
+    assert all("real data" not in note for note in notes_of(document, "c")[2:]) and len(notes_of(document, "c")) == 4
     assert f"marked synthetic; custom-annotation sources on the genome-wide ClinVar datasets. {sentence} The bar is each tool's" in caption
     assert "plugins verified on real data on" not in caption
     # It is drawn from the entries the rows sum and names each dataset as the population record labels it.
@@ -1096,7 +1118,7 @@ def test_panel_d_is_drawn_only_when_the_released_tool_and_every_comparator_have_
         assert document["caption"].count(line.format(uncounted)) == 1 and "(d)" not in document["caption"]
         assert document["caption"].count("The panel of the plugins each tool reads is left out") == 1
         assert document["alt_text"].startswith("Three panels comparing ") and "the plugins each tool reads" not in document["alt_text"]
-        assert [note[:3] for note in document["panel_notes"]] == ["(a)", "(b)", "(c)"]
+        assert letters_of(document, 3) == ["(a)", "(b)", "(c)"]
         assert not any(note.startswith("Counts are of") for note in document["notes"]) and not any("note" in p for p in document["panels"])
         assert "(d)" not in figure.drawn_texts(document, figure.read_registry(REGISTRY))
 
@@ -1106,7 +1128,7 @@ def test_panels_c_and_d_are_drawn_only_with_a_plugin_record(tmp_path):
     assert [p["id"] for p in document["panels"]] == ["a", "b"]
     assert document["notes"] == []
     assert "(c)" not in document["caption"] and document["alt_text"].startswith("Two panels comparing ")
-    assert [note[:3] for note in document["panel_notes"]] == ["(a)", "(b)"] and "plugin" not in document["alt_text"]
+    assert letters_of(document, 3) == ["(a)", "(b)"] == [note[:3] for note in document["panel_notes"]] and "plugin" not in document["alt_text"]
 
 
 def test_a_missing_figure_of_a_comparator_loses_its_bar_with_a_printed_note(tmp_path):
@@ -1229,17 +1251,31 @@ def test_wall_times_with_compressed_output_beside_wall_time_reach_no_value_and_p
             in notes_printed(filed))
 
 
-def test_wall_times_with_compressed_output_leave_the_home_pages_times_faster_figure_as_it_is():
+def test_wall_times_with_compressed_output_are_counted_in_the_home_pages_times_faster_figure():
     population, block = population_record(), compressed_output_block()
     figure_text, name, key, rule = home_speed_up(population)
-    # The figure is the largest quotient of the reference's sum over the released tool's among the plain sums.
-    summed = "wall_time.{}.per_dataset[dataset=gnomad_v4.1_genomes, arch=arm64].sum_of_cell_medians_sec"
-    assert (figure_text, key) == ("100", f"{summed.format('ensembl_vep')} / {summed.format('vep_rs')}")
-    # The block's own quotient is far above it, and the record that holds the block gives the same place: text,
-    # file, keys and rule.
+    # Without the block the figure is the largest quotient of the reference's sum over the released tool's among
+    # the plain sums.
+    summed = "{}.{}.per_dataset[dataset=gnomad_v4.1_genomes, arch=arm64].sum_of_cell_medians_sec"
+    assert (figure_text, key) == ("100", f"{summed.format('wall_time', 'ensembl_vep')} / {summed.format('wall_time', 'vep_rs')}")
+    assert "compressed output" not in rule
+    # The block's own quotient is far above it, and the record that holds the block gives that quotient, from the
+    # block's two sums on one architecture.
     theirs, ours = (block[part]["per_dataset"][0]["sum_of_cell_medians_sec"] for part in ("ensembl_vep", "vep_rs"))
-    assert theirs / ours > 1000 * int(figure_text)
-    assert home_speed_up(with_compressed_output(population)) == (figure_text, name, key, rule)
+    assert theirs / ours == 3600000 > 1000 * int(figure_text)
+    compressed = "compressed_output_wall_time"
+    counted = home_speed_up(with_compressed_output(population))
+    assert counted[:3] == ("3,600,000", name, f"{summed.format(compressed, 'ensembl_vep')} / {summed.format(compressed, 'vep_rs')}")
+    assert "with plain output and with the compressed output of gnomad_v4.1_genomes, 3600000.000, " in counted[3]
+    # A block whose quotients lie below the plain ones leaves the figure and its keys to the plain sums.
+    below = with_compressed_output(population)
+    for row in below[compressed]["ensembl_vep"]["per_dataset"]:
+        row["sum_of_cell_medians_sec"] = 1.0
+    assert home_speed_up(below)[:3] == (figure_text, name, key)
+    # A block without the reference's part gives the place of the record without the block: text, file, keys and rule.
+    untimed = with_compressed_output(population)
+    del untimed[compressed]["ensembl_vep"]
+    assert home_speed_up(untimed) == (figure_text, name, key, rule)
 
 
 def test_the_headline_run_is_read_when_the_records_hold_two_runs_of_a_tool(tmp_path):
@@ -1592,6 +1628,188 @@ def test_a_comparators_adjusted_marker_is_left_out_where_the_record_states_that_
     assert refusal(tmp_path / "uncounted", record_set(plugins=plugins)).endswith(".adjusted_undetermined carries no count under values_meeting_condition: None")
 
 
+NOT_APPLIED_CLASS = "alphamissense_two_digit_transcript_version"
+LEFT_OUT = "fastVEP's adjusted F1 is left out where no record holds its adjusted counts."
+NOT_APPLIED_KEY = "{}[plugin={},assembly={},dataset={},engine=fastvep,projection=feature]"
+
+
+def not_applied_sentence(rows: str, classes: str = f"class {NOT_APPLIED_CLASS}", tool: str = "fastVEP") -> str:
+    """The sentence of the caption and of the plugin panel's last note on the rows whose entries name classes that
+    are not applied in place of a comparator's adjusted counts; `rows` are the labels as a list in words."""
+    those = "those rows" if " and " in rows else "that row"
+    return (f"{tool}'s adjusted F1 is not stated on {rows}, where its bar has no marker: for {those} the record names the {classes} "
+            "as not applied, in place of adjusted counts.")
+
+
+def comparator_entry(plugins: dict, plugin: str, assembly: str) -> dict:
+    """The comparator's one per-feature entry of a plugin and assembly among a plugin record's `real_data`."""
+    (entry,) = [e for e in plugins["real_data"] if (e["plugin"], e["assembly"], e["engine"], e["projection"]) == (plugin, assembly, "fastvep", "feature")]
+    return entry
+
+
+def naming(entry: dict, *classes: str) -> dict:
+    """`entry` as the scorer writes one in which classes that are not applied would set a tuple aside: without
+    adjusted counts, and with each class under `not_applied` beside a count."""
+    for key in ADJUSTED:
+        entry.pop(key, None)
+    entry["not_applied"] = {name: index + 1 for index, name in enumerate(classes)}
+    return entry
+
+
+def test_a_note_of_the_plugin_panel_says_what_a_comparators_bar_without_a_marker_means_where_the_record_names_a_class_as_not_applied(tmp_path):
+    # One entry of the fixture, the comparator's per-feature AlphaMissense on GRCh37, holds no adjusted counts and
+    # names a class under `not_applied`: the row's bar has no marker.
+    entry = comparator_entry(PLUGINS, "AlphaMissense", "GRCh37")
+    assert list(entry["not_applied"]) == [NOT_APPLIED_CLASS] and not any(key in entry for key in ADJUSTED)
+    done, values = run(tmp_path, record_set())
+    assert done.returncode == 0, done.stderr
+    document = json.loads(values.read_text(encoding="utf-8"))
+    found = marks(plugin_row_of(document, "AlphaMissense GRCh37"))
+    assert ("fastvep", "bar") in found and ("fastvep", "marker") not in found
+    # The caption says once that the adjusted F1 is not stated on that row, and why, with the class as the record
+    # spells it. A page shows the notes and never the caption: the sentence is the plugin panel's last note, alone.
+    sentence = not_applied_sentence("AlphaMissense GRCh37")
+    assert document["caption"].count(sentence) == 1 and document["caption"].count("is not stated") == 1
+    assert notes_of(document, "c")[-1] == f"(c) {sentence}" and sum(sentence in note for note in document["panel_notes"]) == 1
+    assert measured(notes_of(document, "c")[-1]) == (33, [33]) and within_limits(document) and not set(sentence) & set("[]*`")
+    # The values file names the entry the sentence is read from.
+    key = NOT_APPLIED_KEY.format("real_data", "AlphaMissense", "GRCh37", "clinvar_grch37")
+    assert {"text": sentence, "record": PLUGINS_NAME, "key": f"{key}: not_applied"} in document["sources"]
+    # The caption's line on adjusted counts that no record holds and the printed note stand as they do for any such row.
+    assert document["caption"].count(f"{LEFT_OUT} {sentence}") == 1
+    assert done.stdout.count("note: no record holds fastVEP's adjusted counts on AlphaMissense GRCh37; the figure omits that marker\n") == 1
+    # A second row whose entry names the same class: one sentence names both rows, with both entries' keys.
+    plugins = copy.deepcopy(PLUGINS)
+    naming(comparator_entry(plugins, "AlphaMissense", "GRCh38"), NOT_APPLIED_CLASS)
+    both = values_of(tmp_path / "both", record_set(plugins=plugins))
+    sentence = not_applied_sentence("AlphaMissense GRCh37 and AlphaMissense GRCh38")
+    assert both["caption"].count(sentence) == 1 == both["caption"].count("is not stated") and notes_of(both, "c")[-1] == f"(c) {sentence}"
+    keys = [NOT_APPLIED_KEY.format("real_data", "AlphaMissense", assembly, f"clinvar_{assembly.lower()}") for assembly in ("GRCh37", "GRCh38")]
+    assert {"text": sentence, "record": PLUGINS_NAME, "key": "; ".join(f"{key}: not_applied" for key in keys)} in both["sources"]
+    assert "its marker on 14 of them" in note_of(both, "c") and within_limits(both)
+    # A draft carries the sentence too: it is the record's own statement.
+    draft = values_of(tmp_path / "draft", record_set(), "--draft")
+    assert notes_of(draft, "c")[-1] == f"(c) {not_applied_sentence('AlphaMissense GRCh37')}"
+
+
+def test_a_record_that_names_no_class_as_not_applied_gives_no_sentence_on_one_and_every_other_text_as_it_stands(tmp_path):
+    named = values_of(tmp_path / "named")
+    sentence = not_applied_sentence("AlphaMissense GRCh37")
+
+    def without_the_sentence(document: dict) -> dict:
+        """The texts and values of a document less the sentence, its note and its source; the records by file alone,
+        since the plugin record's digest moves with the record."""
+        return document | {
+            "caption": document["caption"].replace(f" {sentence}", ""),
+            "panel_notes": [note for note in document["panel_notes"] if note != f"(c) {sentence}"],
+            "sources": [source for source in document["sources"] if source["text"] != sentence],
+            "records": [record["file"] for record in document["records"]],
+        }
+
+    assert without_the_sentence(named) != named | {"records": [record["file"] for record in named["records"]]}
+    # The same entry without its block, with an empty one, and with one that names a class beside adjusted counts
+    # the entry holds: the first two rows keep their bar without a marker and the caption's one line, the third
+    # carries its marker, and none gives a sentence, a note or a source on a class that is not applied.
+    for name, block, counted in (("absent", None, False), ("empty", {}, False), ("beside-counts", {NOT_APPLIED_CLASS: 19}, True)):
+        plugins = copy.deepcopy(PLUGINS)
+        entry = comparator_entry(plugins, "AlphaMissense", "GRCh37")
+        del entry["not_applied"]
+        if block is not None:
+            entry["not_applied"] = block
+        if counted:
+            entry.update(adj_intersection=entry["intersection"], adj_perl=entry["perl"], adj_rust=entry["rust"])
+        done, values = run(tmp_path / name, record_set(plugins=plugins))
+        assert done.returncode == 0, done.stderr
+        document = json.loads(values.read_text(encoding="utf-8"))
+        assert (("fastvep", "marker") in marks(plugin_row_of(document, "AlphaMissense GRCh37"))) == counted, name
+        assert "is not stated" not in document["caption"] + " ".join(document["panel_notes"]) and "not applied" not in document["caption"], name
+        assert not any(source["key"].endswith(": not_applied") for source in document["sources"]) and len(notes_of(document, "c")) == 3, name
+        assert document["caption"].count(LEFT_OUT) == (not counted), name
+        assert done.stdout.count("note: no record holds fastVEP's adjusted counts on AlphaMissense GRCh37; the figure omits that marker\n") == (not counted), name
+        # Every other text, value and key is the one the record with the class gives, byte for byte.
+        if not counted:
+            assert without_the_sentence(named) == document | {"records": [record["file"] for record in document["records"]]}, name
+
+
+def test_the_sentence_on_classes_not_applied_names_the_rows_the_record_explains_and_each_set_of_classes_once(tmp_path):
+    # Two classes on one row and one of them on another: a sentence for each set of classes, in the rows' order, in one note.
+    plugins = copy.deepcopy(PLUGINS)
+    naming(comparator_entry(plugins, "AlphaMissense", "GRCh37"), NOT_APPLIED_CLASS, "a_second_class")
+    naming(comparator_entry(plugins, "LOEUF", "GRCh38"), "a_second_class")
+    document = values_of(tmp_path / "sets", record_set(plugins=plugins))
+    first = not_applied_sentence("AlphaMissense GRCh37", f"classes {NOT_APPLIED_CLASS} and a_second_class")
+    second = not_applied_sentence("LOEUF GRCh38", "class a_second_class")
+    assert document["caption"].count(f"{first} {second}") == 1 and notes_of(document, "c")[-1] == f"(c) {first} {second}"
+    assert [source["key"].split("[plugin=")[1].split(",")[0] for source in document["sources"] if source["key"].endswith(": not_applied")] == ["AlphaMissense", "LOEUF"]
+    # A row that sums two entries of the comparator, its ClinVar entry naming the class: beside an entry on a
+    # population dataset that holds adjusted counts the row is named, with the key of the entry that names the class.
+    summing = copy.deepcopy(PLUGINS)
+    summing["population_data"].append(population_entry("AlphaMissense", "GRCh37", "pop_b", (700, 1000, 800), engine="fastvep"))
+    document = values_of(tmp_path / "summed", record_set(plugins=summing))
+    sentence = not_applied_sentence("AlphaMissense GRCh37")
+    assert ("fastvep", "marker") not in marks(plugin_row_of(document, "AlphaMissense GRCh37")) and notes_of(document, "c")[-1] == f"(c) {sentence}"
+    clinvar, population = (NOT_APPLIED_KEY.format(name, "AlphaMissense", "GRCh37", dataset) for name, dataset in (("real_data", "clinvar_grch37"), ("population_data", "pop_b")))
+    assert {"text": sentence, "record": PLUGINS_NAME, "key": f"{clinvar}: not_applied"} in document["sources"]
+    # The entry on the population dataset naming a class of its own: the row's classes are both, each entry's key named.
+    naming(summing["population_data"][-1], "a_second_class")
+    document = values_of(tmp_path / "both-entries", record_set(plugins=summing))
+    sentence = not_applied_sentence("AlphaMissense GRCh37", f"classes {NOT_APPLIED_CLASS} and a_second_class")
+    assert notes_of(document, "c")[-1] == f"(c) {sentence}"
+    assert {"text": sentence, "record": PLUGINS_NAME, "key": f"{clinvar} and {population}: not_applied"} in document["sources"]
+    # The same entry without adjusted counts and without a class: the record does not say why the row holds none,
+    # and the row is left to the caption's line on adjusted counts that no record holds.
+    del summing["population_data"][-1]["not_applied"]
+    document = values_of(tmp_path / "unexplained", record_set(plugins=summing))
+    assert "is not stated" not in document["caption"] + " ".join(document["panel_notes"]) and document["caption"].count(LEFT_OUT) == 1
+    assert not any(source["key"].endswith(": not_applied") for source in document["sources"])
+    # A row whose entry also states that its adjusted figure is not determined is told by that line alone.
+    undetermined = copy.deepcopy(PLUGINS)
+    comparator_entry(undetermined, "AlphaMissense", "GRCh37")["adjusted_undetermined"] = {"class": "a_declared_class", "values_meeting_condition": 3}
+    document = values_of(tmp_path / "undetermined", record_set(plugins=undetermined))
+    assert document["caption"].count("fastVEP's adjusted F1 is not determined on AlphaMissense GRCh37.") == 1
+    assert "is not stated" not in document["caption"] and len(notes_of(document, "c")) == 3
+
+
+def test_the_sentence_on_classes_not_applied_names_as_many_rows_as_a_sentence_of_a_note_holds_and_goes_on_in_the_next(tmp_path):
+    # Every row the comparator is scored on with real data names the class: eight rows, more than one sentence holds.
+    plugins = copy.deepcopy(PLUGINS)
+    scored = [(e["plugin"], e["assembly"]) for e in plugins["real_data"] if (e["engine"], e["projection"]) == ("fastvep", "feature")]
+    labels = [f"{row['plugin']} {row['assembly']}" for row in plugins["rows"] if (row["plugin"], row["assembly"]) in scored and row["scored_on"] == "clinvar"]
+    assert len(labels) == 8 == len(scored)
+    for plugin, assembly in scored:
+        naming(comparator_entry(plugins, plugin, assembly), NOT_APPLIED_CLASS)
+    document = values_of(tmp_path, record_set(plugins=plugins))
+    # Six rows make a sentence of 43 words, 44 with the note's letter; a seventh would take it to 45 without it.
+    first, second = not_applied_sentence(figure.and_list(labels[:6])), not_applied_sentence(figure.and_list(labels[6:]))
+    assert len(first.split()) == 43 and len(not_applied_sentence(figure.and_list(labels[:7])).split()) == 45 == figure.NOTE_SENTENCE_WORDS
+    assert notes_of(document, "c")[-1] == f"(c) {first} {second}" and measured(notes_of(document, "c")[-1]) == (79, [44, 35])
+    assert document["caption"].count(f"{first} {second}") == 1 and within_limits(document)
+    # Each sentence has the keys of the rows it names.
+    held = {source["text"]: source["key"].count(": not_applied") for source in document["sources"] if source["key"].endswith(": not_applied")}
+    assert held == {first: 6, second: 2}
+    assert not any(("fastvep", "marker") in marks(plugin_row_of(document, label)) for label in labels) and "its marker on 8 of them" in note_of(document, "c")
+    # The sentences name the rows in the order given, each row once, and a row is named whatever its sentence's length.
+    cut = figure.unapplied_sentences("otherVEP", ("one_class", "another_class"), [f"Plugin{index} GRCh38" for index in range(15)])
+    assert [number for _, number in cut] == [5, 5, 5] and all(len(stated.split()) < figure.NOTE_SENTENCE_WORDS for stated, _ in cut)
+    last = "Plugin10 GRCh38, Plugin11 GRCh38, Plugin12 GRCh38, Plugin13 GRCh38 and Plugin14 GRCh38"
+    assert cut[2][0] == not_applied_sentence(last, "classes one_class and another_class", tool="otherVEP")
+    long = " ".join(["Plugin"] * 50)
+    alone = [not_applied_sentence(rows, "class one_class", tool="otherVEP") for rows in (long, "Short GRCh38")]
+    assert figure.unapplied_sentences("otherVEP", ("one_class",), [long, "Short GRCh38"]) == [(alone[0], 1), (alone[1], 1)]
+    assert figure.unapplied_sentences("otherVEP", ("one_class",), []) == []
+
+
+@pytest.mark.parametrize("flags", [(), ("--draft",)], ids=["final", "draft"])
+@pytest.mark.parametrize("block", [["a_class"], "a_class", {"a class": 1}, {"": 2}, {NOT_APPLIED_CLASS: 1, "[a_class](x)": 1}],
+                         ids=["list", "text", "two-words", "no-name", "markup"])
+def test_a_block_of_classes_not_applied_that_names_one_by_no_plain_word_is_refused_by_name(tmp_path, block, flags):
+    plugins = copy.deepcopy(PLUGINS)
+    comparator_entry(plugins, "AlphaMissense", "GRCh37")["not_applied"] = block
+    position = plugins["real_data"].index(comparator_entry(plugins, "AlphaMissense", "GRCh37"))
+    assert refusal(tmp_path, record_set(plugins=plugins), *flags) == (
+        f"{PLUGINS_NAME} real_data[{position}].not_applied names no class by a word of letters, digits and underscores: {block!r}")
+
+
 def test_the_plugin_panels_note_ends_a_comparators_sentence_cleanly_where_no_row_carries_a_cross(tmp_path):
     # Gate rows on which the comparator is scored, and no other: no row carries a cross, and one of its entries
     # holds no adjusted counts, so it has fewer markers than bars.
@@ -1723,9 +1941,14 @@ def test_the_caption_says_from_the_records_own_counts_what_the_image_leaves_unsa
         assert source["key"] and all(file in files for file in source["record"].split(" and "))
     assert next(source for source in document["sources"] if source["text"] == named) == {"text": named, "record": name, "key": "rows: plugin"}
     # The first F1 panel's note carries the sentence on an F1 of exactly 1 with the same counts, under a shorter
-    # opening, and no note carries the two sentences on the plugin panel's rows.
+    # opening. The plugin panel's notes after its first carry the two sentences on its rows, the one on the sets
+    # cut in two at its comma, and no other panel's note carries them.
     assert note_of(document, "a").count(exact.replace("has no place on a scale of 1 - F1: it is drawn", "is drawn")) == 1
-    assert not any(word in note for note in document["panel_notes"] for word in ("row names", "differ in the number"))
+    after = " ".join(notes_of(document, "c")[2:])
+    summed, differ = sets.split(", and the tools differ", 1)
+    assert after.count(named) == 1 and after.count(f"{summed}. ") == 1 and after.count(f"The tools differ{differ}") == 1
+    others = [note_of(document, "c"), *(note for panel_id in "abd" for note in notes_of(document, panel_id))]
+    assert not any(word in note for note in others for word in ("row names", "differ in the number"))
     # The panel of counts states each tool's count in the caption and in its note, as its values hold it.
     reads = f"vep-rs {PLUGINS['support'][0]['read']} and fastVEP {PLUGINS['support'][1]['read']}"
     assert f"supports: {reads}; plugins" in document["caption"] and note_of(document, "d").startswith(f"(d) The plugins each tool reads: {reads}. ")
@@ -2076,7 +2299,7 @@ def test_the_short_caption_is_the_captions_lead_as_one_sentence(tmp_path):
 def test_each_panels_note_opens_with_its_letter_and_says_what_the_panel_shows_in_the_captions_sentences(tmp_path):
     document = values_of(tmp_path)
     caption = document["caption"]
-    assert [note[:4] for note in document["panel_notes"]] == [f"({p['id']}) " for p in document["panels"]] == ["(a) ", "(b) ", "(c) ", "(d) "]
+    assert letters_of(document) == [f"({p['id']}) " for p in document["panels"]] == ["(a) ", "(b) ", "(c) ", "(d) "]
     place = ("On an F1 axis a value is a place, not a length: every bar starts at the left edge of its plot, left of where an F1 of 0 stands, "
              "and ends at the place of its F1.")
     ours = [value for panel_id in ("a", "c") for row in rows_of(document, panel_id).values() for value in row["values"]
@@ -2171,7 +2394,7 @@ def test_the_texts_a_page_shows_stand_within_their_limits_whatever_the_records_g
     for name, (records, flags, registry) in cases.items():
         document = values_of(tmp_path / name, records, *flags, registry=registry)
         assert within_limits(document), name
-        assert [note[:4] for note in document["panel_notes"]] == [f"({p['id']}) " for p in document["panels"]], name
+        assert letters_of(document) == [f"({p['id']}) " for p in document["panels"]], name
         # Each text is one line that the image syntax, an emphasis or a list item carries as it stands.
         for text in (document["alt_text"], document["caption_short"], *document["panel_notes"]):
             assert text.isprintable() and not set(text) & set("[]*") and text == " ".join(text.split()), name
@@ -2210,6 +2433,48 @@ def test_a_sentence_that_would_take_a_note_past_its_limits_is_left_to_the_captio
     assert measured(note)[0] + measured(order)[0] > figure.NOTE_WORDS
     # The caption holds every sentence of its own whatever the notes take.
     assert all(text in full["caption"] for text in (gloss, RUNS_CLAUSE, TIMED_APART, SCORED_APART))
+
+
+def test_a_panels_further_notes_take_their_sentences_in_order_and_begin_a_new_note_at_the_limit():
+    def words(number: int, name: str) -> str:
+        return " ".join([name] * (number - 1) + [f"{name}."])
+
+    assert figure.further_notes("c", []) == [] == figure.further_notes("c", [[], []])
+    # The letter counts among a note's words: sentences of 44, 40 and 35 words make a note of 120 with it, and the
+    # next sentence of the subject begins a second note under the same letter.
+    stated = [words(44, "first"), words(40, "second"), words(35, "third"), words(10, "fourth")]
+    notes = figure.further_notes("c", [stated])
+    assert notes == [f"(c) {stated[0]} {stated[1]} {stated[2]}", f"(c) {stated[3]}"]
+    assert [measured(note) for note in notes] == [(figure.NOTE_WORDS, [45, 40, 35]), (11, [11])]
+    # One word more in the third sentence takes it to the second note.
+    assert figure.further_notes("c", [[stated[0], stated[1], words(36, "third"), stated[3]]]) == [
+        f"(c) {stated[0]} {stated[1]}", f"(c) {words(36, 'third')} {stated[3]}"]
+    # Each subject opens a note of its own, however short the note before it, and a subject without a sentence has none.
+    assert figure.further_notes("c", [[stated[3]], [], [stated[2], stated[3]]]) == [f"(c) {stated[3]}", f"(c) {stated[2]} {stated[3]}"]
+    # A sentence that could not open a note within the limit of a sentence, the letter counted with it, is left out.
+    assert figure.further_notes("x", [[words(45, "long"), words(44, "fits")]]) == [f"(x) {words(44, 'fits')}"]
+    assert figure.further_notes("x", [[words(45, "long")]]) == []
+
+
+def numbers_of(text: str) -> set[str]:
+    """The numbers of a text: each run of digits with its thousands separators and its decimals."""
+    return {found.rstrip(",") for found in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+
+
+def test_every_number_the_caption_states_stands_in_a_text_that_a_page_shows(tmp_path):
+    # The pages show the short caption, the alternative text and the panels' notes, never the caption: a number
+    # of the caption that none of them held would be on no page.
+    for name, records in (("four", record_set()), ("five", with_genomes()), ("timed-apart", record_set(**timed_at()))):
+        document = values_of(tmp_path / name, records)
+        shown = numbers_of(" ".join([document["caption_short"], document["alt_text"], *document["panel_notes"]]))
+        assert numbers_of(document["caption"]) - shown == set(), name
+        assert within_limits(document), name
+    # The numbers the plugin panel's first note leaves out are those of its further notes: the builds' datasets
+    # under their labels, the row names and the numbers of entries on the rows where the tools differ.
+    document = values_of(tmp_path / "counted", record_set())
+    first, after = note_of(document, "c"), " ".join(notes_of(document, "c")[1:])
+    assert len(notes_of(document, "c")) > 1 and numbers_of(after) - numbers_of(first)
+    assert numbers_of(after) <= numbers_of(document["caption"])
 
 
 class Sources:
@@ -2276,7 +2541,7 @@ def test_two_comparators_are_named_together_in_the_short_caption_and_the_alterna
     directory = write_records(tmp_path / "records", record_set(population=population))
     lead = f"vep-rs {RELEASE} against Ensembl VEP {REFERENCE_VERSION}, with fastVEP {COMPARATOR_VERSION} and otherVEP v7.7.7 as comparators."
     for draft in (False, True):
-        document, _ = figure.build_values(tools, figure.select(figure.discover(tmp_path, [directory]), tools, draft), draft)
+        document, _ = figure.build_values(tools, figure.select(figure.discover(tmp_path, [directory], tools), tools, draft), draft)
         # The record holds no count of the plugins the second comparator reads, so the panel of counts is left out.
         assert [p["id"] for p in document["panels"]] == ["a", "b", "c"] and within_limits(document)
         mark = "Draft, not drawn from one release's final records: " if draft else ""
@@ -3183,6 +3448,224 @@ def test_records_that_do_not_all_state_one_release_are_refused(tmp_path):
     assert f"2001-01-01-comparator-fastvep-{COMPARATOR_VERSION}.json states none" in message
 
 
+# Carried dataset records
+
+# The release that a carried record states, the digest the made-up records name the reference's image with, the
+# names of two carried records and of the release's own records, and another image and digest than the release's.
+SCORED_WITH = "v0.0.1"
+DIGEST = f"sha256:{'7' * 64}"
+CARRIED = f"2000-06-01-comparator-fastvep-{COMPARATOR_VERSION}.json"
+LATER = f"2000-07-01-comparator-fastvep-{COMPARATOR_VERSION}.json"
+OWN = {kind: f"2001-01-01-{kind}-{RELEASE}.json" for kind in ("release", "population", "comparator-walltime", "plugins")}
+OWN_DATASETS = f"2001-01-01-comparator-fastvep-{COMPARATOR_VERSION}.json"
+OTHER_IMAGE = "ensemblorg/ensembl-vep:release_999.9"
+OTHER_DIGEST = f"sha256:{'8' * 64}"
+
+
+def reference_families() -> dict:
+    """A `perl_reference` whose two families name the made-up records' image with its digest."""
+    return {family: {"image": IMAGE_TAG, "digest": DIGEST} for family in ("snv_indel", "sv")}
+
+
+def release_naming_its_digest() -> dict:
+    return release_record() | {"perl_reference": reference_families()}
+
+
+def carried_record(args: str | None = HEADLINE, date: str | None = "2000-06-01", matched: int = 1) -> dict:
+    """A comparator's dataset record that states another release than the made-up records', with the reference
+    it is scored against and, unless `date` is None, its date."""
+    return dataset_record(SCORED_WITH, args, matched) | {"perl_reference": reference_families()} | ({} if date is None else {"date": date})
+
+
+def carried_set(carried: dict | None = None, **replaced) -> dict:
+    """The records of one release whose release record names its reference's digest and whose comparator
+    dataset record is a carried one: `carried`, or the made-up one."""
+    records = record_set(**({"release": release_naming_its_digest(), "fastvep": None} | replaced))
+    return records | {CARRIED: carried_record() if carried is None else carried}
+
+
+def found(tmp_path: Path, records: dict):
+    """The script with --values-only and no record named, on a tree whose README names the made-up release and
+    whose provenance directory holds `records`; returns the finished process and the values path."""
+    repo = tmp_path / "repo"
+    write_records(repo / PROVENANCE, records)
+    (repo / "README.md").write_text(f"# Project\n\n## Current release: {RELEASE}\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo), "--values-only"], capture_output=True, text=True, check=False)
+    return done, repo / figure.VALUES
+
+
+def carried_note(name: str = CARRIED) -> str:
+    return (f"note: {name} holds fastVEP {COMPARATOR_VERSION} scored against Ensembl VEP {REFERENCE_VERSION} with the comparison tools of "
+            f"vep-rs {SCORED_WITH}; the figure reads it for vep-rs {RELEASE}, whose records state that version and that reference")
+
+
+def newest_note(read: str, *files: str) -> str:
+    return (f"note: {len(files)} comparator dataset records hold fastVEP run with '{HEADLINE}' ({', '.join(files)}); the figure reads the "
+            f"one with the latest date, {read}")
+
+
+def not_one_release(*stated: tuple[str, str]) -> str:
+    """The refusal of records that do not all state one release, from each record's name and what it states."""
+    return (f"the records do not all state one release ({'; '.join(f'{name} states {release}' for name, release in stated)}); "
+            "--draft draws a marked draft from them")
+
+
+def test_a_dataset_record_that_states_another_release_is_read_at_the_comparators_version_against_the_releases_reference(tmp_path):
+    for way, script in (("named", run), ("found", found)):
+        plain, plain_values = script(tmp_path / way / "plain", record_set(release=release_naming_its_digest()))
+        done, values = script(tmp_path / way / "carried", carried_set())
+        assert plain.returncode == done.returncode == 0, plain.stderr + done.stderr
+        # One note more names the record with the comparator's version, the reference and the release it states.
+        prefix = f"{PROVENANCE}/" if way == "found" else ""
+        assert notes_printed(done) == [carried_note(prefix + CARRIED), *notes_printed(plain)]
+        # But for the record's name and digest the values file is the one that the release's own record of the same
+        # counts gives: no draft mark, and every value, text and source with the same key.
+        document, without = json.loads(values.read_text(encoding="utf-8")), json.loads(plain_values.read_text(encoding="utf-8"))
+        assert "Draft" not in json.dumps(document) and SCORED_WITH not in json.dumps(document)
+        renamed = json.loads(json.dumps(without).replace(OWN_DATASETS, CARRIED))
+        assert without_digest(document, "comparator-fastvep") == without_digest(renamed, "comparator-fastvep")
+        bar = value_of(rows_of(document, "a")[("Genome-wide ClinVar", "ClinVar GRCh37")], "fastvep", "bar")
+        assert (bar["value"], bar["record"], bar["key"]) == ("0.250000000", prefix + CARRIED, "concordance.s01: intersection, perl, engine_tuples")
+        assert [record["file"] for record in document["records"]] == [
+            prefix + name for name in (OWN["release"], OWN["population"], CARRIED, OWN["comparator-walltime"], OWN["plugins"])]
+
+
+def set_on(family: str, **named):
+    """An edit of a carried set: what a family of the carried record's `perl_reference` names."""
+    return lambda records: records[CARRIED]["perl_reference"].setdefault(family, {"image": IMAGE_TAG, "digest": DIGEST}).update(named)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (lambda records: records[CARRIED].update(engine_version="v0.0.9"),
+         f"it holds fastVEP at v0.0.9 and {OWN['population']} states {COMPARATOR_VERSION}"),
+        (lambda records: records[CARRIED].pop("engine_version"), f"it holds fastVEP at no version and {OWN['population']} states {COMPARATOR_VERSION}"),
+        (lambda records: records[OWN["population"]]["wall_time"]["fastvep"].update(engine_version="v0.0.9"),
+         f"it holds fastVEP at {COMPARATOR_VERSION} and {OWN['population']} states {COMPARATOR_VERSION} and v0.0.9"),
+        (lambda records: (records[OWN["population"]].pop("comparator_concordance"), records[OWN["population"]]["wall_time"].pop("fastvep")),
+         f"it holds fastVEP at {COMPARATOR_VERSION} and {OWN['population']} states no version"),
+        (lambda records: records[CARRIED].update(engine="vep_rs"), "the registry lists 'vep_rs' as no comparator"),
+        (set_on("sv", image=OTHER_IMAGE),
+         f"its perl_reference.sv names {OTHER_IMAGE} with the digest {DIGEST} and that of {OWN['release']} names {IMAGE_TAG} with the digest {DIGEST}"),
+        (set_on("snv_indel", digest=OTHER_DIGEST),
+         f"its perl_reference.snv_indel names {IMAGE_TAG} with the digest {OTHER_DIGEST} and that of {OWN['release']} names {IMAGE_TAG} with the digest {DIGEST}"),
+        (set_on("another_family"),
+         f"its perl_reference.another_family names {IMAGE_TAG} with the digest {DIGEST} and that of {OWN['release']} names no image and digest"),
+        (lambda records: records[CARRIED].pop("perl_reference"), "it names no reference under perl_reference"),
+        (lambda records: records.update({OWN["release"]: release_record()}),
+         f"its perl_reference.snv_indel names {IMAGE_TAG} with the digest {DIGEST} and that of {OWN['release']} names no image and digest"),
+    ],
+    ids=[
+        "another-comparator-version", "no-comparator-version", "a-population-record-that-states-two-versions",
+        "a-population-record-that-states-no-version", "a-tool-that-is-no-comparator", "another-image", "another-digest",
+        "a-family-the-release-record-does-not-name", "no-reference", "a-release-record-that-names-no-digest",
+    ],
+)
+def test_a_dataset_record_of_another_comparator_version_or_reference_is_refused_with_the_reason_when_named_and_left_out_when_found(tmp_path, edit, reason):
+    records = carried_set()
+    edit(records)
+    # Named, the record is refused with the release it states and the reason it is not carried forward.
+    assert refusal(tmp_path / "named", records) == not_one_release(
+        (OWN["release"], RELEASE), (OWN["population"], RELEASE), (CARRIED, f"{SCORED_WITH} and is not carried forward: {reason}"),
+        (OWN["comparator-walltime"], RELEASE), (OWN["plugins"], RELEASE))
+    # Found beside the records that state the README's release, it is left out.
+    repo = tmp_path / "found"
+    write_records(repo / PROVENANCE, records)
+    (repo / "README.md").write_text(f"## Current release: {RELEASE}\n", encoding="utf-8")
+    kept = figure.discover(repo, None, figure.read_registry(REGISTRY))
+    assert [record["path"].name for record in kept] == sorted(OWN.values())
+
+
+def test_a_draft_draws_a_named_dataset_record_that_is_not_carried_forward(tmp_path):
+    for case, edit in (("version", lambda records: records[CARRIED].update(engine_version="v0.0.9")), ("reference", set_on("sv", image=OTHER_IMAGE))):
+        records = carried_set()
+        edit(records)
+        done, values = run(tmp_path / case, records, "--draft")
+        assert done.returncode == 0, done.stderr
+        document = json.loads(values.read_text(encoding="utf-8"))
+        assert document["notes"][0] == figure.DRAFT_LINE and CARRIED in [record["file"] for record in document["records"]]
+        assert not any("scored against" in note for note in notes_printed(done))
+
+
+def test_a_comparator_whose_dataset_record_is_left_out_has_no_bar_on_the_rows_that_record_holds(tmp_path):
+    done, values = found(tmp_path, carried_set(carried_record() | {"engine_version": "v0.0.9"}))
+    assert done.returncode == 0, done.stderr
+    rows = ("ClinVar GRCh37", "ClinVar GRCh38", "every dataset of All four", "SV per-VCF, 2 files pooled GRCh37", "SV per-VCF, 2 files pooled GRCh38")
+    assert notes_printed(done)[:len(rows)] == [f"note: no record holds fastVEP's concordance on {row}; the figure omits that bar" for row in rows]
+    assert not any("scored against" in note for note in notes_printed(done))
+    text = values.read_text(encoding="utf-8")
+    assert CARRIED not in text and "v0.0.9" not in text
+    document = json.loads(text)
+    for row in (("Genome-wide ClinVar", "ClinVar GRCh37"), ("Structural variants", "SV per-VCF, 2 files pooled GRCh38"), (POOLED, "All four")):
+        assert {tool for tool, _ in marks(rows_of(document, "a")[row])} == {"vep-rs"}
+    # The comparator keeps its bar on a row the population record holds for it.
+    assert ("fastvep", "bar") in marks(rows_of(document, "a")[("Whole-genome population datasets", "Population A GRCh38")])
+
+
+def test_of_two_dataset_records_the_release_reads_for_one_run_the_one_with_the_latest_date_is_read_with_a_note(tmp_path):
+    clinvar = ("Genome-wide ClinVar", "ClinVar GRCh37")
+    # Two carried records of the headline run: the one with the later date is read, named or found.
+    records = carried_set() | {LATER: carried_record(date="2000-07-01", matched=2)}
+    for way, script in (("named", run), ("found", found)):
+        done, values = script(tmp_path / way, records)
+        assert done.returncode == 0, done.stderr
+        prefix = f"{PROVENANCE}/" if way == "found" else ""
+        assert notes_printed(done)[:2] == [newest_note(prefix + LATER, prefix + CARRIED, prefix + LATER), carried_note(prefix + LATER)]
+        document = json.loads(values.read_text(encoding="utf-8"))
+        assert marks(rows_of(document, "a")[clinvar])[("fastvep", "bar")] == "0.500000000"
+        assert [record["file"] for record in document["records"] if "-comparator-fastvep-" in record["file"]] == [prefix + LATER]
+    # The record's date orders the two, never the name of its file.
+    renamed = carried_set(carried_record(date="2000-08-01")) | {LATER: carried_record(date="2000-07-01", matched=2)}
+    done, values = run(tmp_path / "renamed", renamed)
+    assert done.returncode == 0, done.stderr
+    assert notes_printed(done)[:2] == [newest_note(CARRIED, CARRIED, LATER), carried_note(CARRIED)]
+    assert marks(rows_of(json.loads(values.read_text(encoding="utf-8")), "a")[clinvar])[("fastvep", "bar")] == "0.250000000"
+    # The release's own record beside a carried one: the later is read, and a carried record that no panel reads has no note of its own.
+    both = carried_set() | {OWN_DATASETS: dataset_record(matched=2) | {"date": "2001-01-01"}}
+    done, values = run(tmp_path / "own", both)
+    assert done.returncode == 0, done.stderr
+    assert notes_printed(done)[0] == newest_note(OWN_DATASETS, CARRIED, OWN_DATASETS) and carried_note() not in notes_printed(done)
+    assert marks(rows_of(json.loads(values.read_text(encoding="utf-8")), "a")[clinvar])[("fastvep", "bar")] == "0.500000000"
+    # Each run of a comparator is ordered by itself: the run with no extra arguments stays beside the headline run, which the panels read.
+    bare = f"2000-07-01-comparator-fastvep-{COMPARATOR_VERSION}-no-extra-args.json"
+    done, values = run(tmp_path / "runs", carried_set() | {bare: carried_record(args=None, date="2000-07-01", matched=4)})
+    assert done.returncode == 0, done.stderr
+    assert notes_printed(done)[0] == carried_note()
+    assert marks(rows_of(json.loads(values.read_text(encoding="utf-8")), "a")[clinvar])[("fastvep", "bar")] == "0.250000000"
+
+
+@pytest.mark.parametrize("date", ["2000-06-01", None, "1 June 2000"], ids=["the-same-date", "no-date", "a-date-of-another-shape"])
+def test_two_dataset_records_of_one_run_that_their_dates_do_not_order_are_refused_by_name(tmp_path, date):
+    records = carried_set() | {LATER: carried_record(date=date, matched=2)}
+    assert refusal(tmp_path, records) == (
+        f"2 comparator dataset records hold a run of fastVEP ({CARRIED}, {LATER}) and 2 of them ran it with '{HEADLINE}'; a panel reads one run")
+
+
+@pytest.mark.parametrize("kind", ["release", "population", "comparator-walltime", "plugins"])
+def test_a_release_population_wall_time_or_plugin_record_of_another_release_is_refused_beside_a_carried_record(tmp_path, kind):
+    other = {"release": release_naming_its_digest() | {"release": SCORED_WITH}, "population": population_record(SCORED_WITH),
+             "comparator-walltime": walltime_record(SCORED_WITH), "plugins": copy.deepcopy(PLUGINS) | {"release": SCORED_WITH}}[kind]
+    records = carried_set() | {OWN[kind]: other}
+    # Named, the record is refused as it is without a carried record. The carried record is no part of the refusal
+    # but under a release record of the release it states, whose own record it then is.
+    stated = [(name, SCORED_WITH if name == OWN[kind] else RELEASE) for name in OWN.values()]
+    if kind == "release":
+        stated.insert(2, (CARRIED, SCORED_WITH))
+    order = [OWN["release"], OWN["population"], CARRIED, OWN["comparator-walltime"], OWN["plugins"]]
+    assert refusal(tmp_path / "named", records) == not_one_release(*stated)
+    # Found, it is left out: a release without its release or population record is refused, and without its
+    # wall-time or plugin record the figure is drawn from the others, the carried record among them.
+    done, values = found(tmp_path / "found", records)
+    if kind in ("release", "population"):
+        assert (done.returncode, done.stderr) == (1, f"ERROR: [render_release_figure] no {kind} record is among the records\n")
+    else:
+        assert done.returncode == 0, done.stderr
+        files = [record["file"] for record in json.loads(values.read_text(encoding="utf-8"))["records"]]
+        assert files == [f"{PROVENANCE}/{name}" for name in order if name != OWN[kind]]
+        assert notes_printed(done)[0] == carried_note(f"{PROVENANCE}/{CARRIED}")
+
+
 @pytest.mark.parametrize("records", [record_set(plugins=ungated()), mixed_releases()], ids=["ungated", "mixed"])
 def test_draft_draws_an_ungated_record_and_mixed_releases_marked_as_a_draft(tmp_path, records):
     document = values_of(tmp_path, records, "--draft")
@@ -3193,7 +3676,7 @@ def test_draft_draws_an_ungated_record_and_mixed_releases_marked_as_a_draft(tmp_
     assert document["caption_short"].startswith(f"{clause}vep-rs ") and document["caption_short"].endswith(" as comparator.")
     assert document["alt_text"].startswith(f"{clause}four panels comparing vep-rs ") and document["alt_text"].count(":") == 1
     assert document["caption"].startswith(f"{line} **{document['caption_short'].removeprefix(clause)}** (a) ")
-    assert [note[:3] for note in document["panel_notes"]] == ["(a)", "(b)", "(c)", "(d)"] and not any("Draft" in note for note in document["panel_notes"])
+    assert letters_of(document, 3) == ["(a)", "(b)", "(c)", "(d)"] and not any("Draft" in note for note in document["panel_notes"])
     assert document["notes"][0] == line and line in figure.drawn_texts(document, figure.read_registry(REGISTRY))
     # No panel of a draft names the release of its records, and no row a version: the legend alone names each
     # tool with the version, or versions, its records state.
@@ -3712,9 +4195,10 @@ def test_the_plugin_panels_second_part_carries_no_second_letter_and_is_titled_as
     # The caption and the panels' notes follow it: each opens the panel's part once, with its one letter, the
     # alternative text counts four panels, and no text speaks of a second panel of plugins.
     assert [drawn.count(letter) for letter in letters] == [1, 1, 1, 1] and "Concordance per plugin, continued" not in drawn
-    for text in (document["caption"], " ".join(document["panel_notes"])):
+    for text in (document["caption"], " ".join(note_of(document, panel["id"]) for panel in document["panels"])):
         assert [text.count(f"{letter} ") for letter in letters] == [1, 1, 1, 1] and "continued" not in text
-    assert document["alt_text"].startswith("Four panels comparing ") and len(document["panels"]) == len(document["panel_notes"]) == 4
+    assert not any("continued" in note for note in document["panel_notes"])
+    assert document["alt_text"].startswith("Four panels comparing ") and len(document["panels"]) == len(letters_of(document)) == 4
     assert "continued" not in document["alt_text"] and document["alt_text"].count("raw F1 per plugin") == 1
 
 
@@ -4687,7 +5171,7 @@ def test_a_release_record_without_the_block_gives_the_four_panels_and_the_texts_
 
 
 def test_the_committed_records_give_the_committed_values_file_and_a_fifth_panel_only_with_the_block(tmp_path):
-    records = figure.discover(ROOT, None)
+    records = figure.discover(ROOT, None, figure.read_registry(REGISTRY))
     held = any(figure.GENOMES_BLOCK in record["data"] for record in records)
     values = tmp_path / "values.json"
     done = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(ROOT), "--values-only", "--values", str(values)],
@@ -4986,7 +5470,7 @@ def test_panel_e_stands_under_panel_d_and_the_split_of_the_plugin_panel_counts_i
 
 def test_the_last_releases_records_with_the_block_added_are_drawn_at_the_least_pitch_or_wider():
     tools = figure.read_registry(REGISTRY)
-    records = figure.discover(ROOT, None)
+    records = figure.discover(ROOT, None, tools)
     release = next(record for record in records if record["kind"] == "release")
     block = genome_block()
     block["reference"]["image"] = release["data"]["perl_reference"]["snv_indel"]["image"]
@@ -5242,7 +5726,7 @@ def figure_block(document: dict) -> str:
 
 def figure_section(document: dict) -> str:
     """The body of the results page's section of the figure, as the values file's texts give it: the image line
-    and, after a blank line, one bullet a panel."""
+    and, after a blank line, one bullet a note of the panels."""
     return f"![{document['alt_text']}](../assets/comparison.png)\n\n" + "".join(f"- {note}\n" for note in document["panel_notes"])
 
 
@@ -5251,7 +5735,7 @@ def text_problems(readme: str, results: str, document: dict) -> list[str]:
     once, between its opening paragraphs and its first `## ` heading, with the values file's `alt_text`, and the
     next line that holds text is the short caption with the link to the panels' notes, the last of the opening.
     The results page's section of the figure is the image line with the same `alt_text` and the panels' notes
-    as bullets, one a panel in panel order, each byte for byte."""
+    as bullets, one a note in the notes' order, each byte for byte."""
     out = []
     opening = re.split(r"^## ", readme, maxsplit=1, flags=re.MULTILINE)[0]
     lines = [line for line in opening.splitlines() if line.strip()]
@@ -5272,11 +5756,12 @@ def text_problems(readme: str, results: str, document: dict) -> list[str]:
     held = [line for line in section.splitlines() if line.strip()]
     wanted = [line for line in figure_section(document).splitlines() if line.strip()]
     if len(held) != len(wanted):
-        out.append(f"{RESULTS_PAGE}: the section {FIGURE_SECTION!r} holds {len(held)} lines; it is the image line and one bullet a panel, {len(wanted)} lines")
+        out.append(f"{RESULTS_PAGE}: the section {FIGURE_SECTION!r} holds {len(held)} lines; it is the image line and one bullet a note, {len(wanted)} lines")
     elif held[0] != wanted[0]:
         out.append(f"{RESULTS_PAGE}: the image line of the section {FIGURE_SECTION!r} is not `![<alt_text>](../assets/comparison.png)`")
-    out += [f"{RESULTS_PAGE}: the bullet of panel ({p['id']}) in the section {FIGURE_SECTION!r} is not the values file's note of the panel"
-            for p, line, note in zip(document["panels"], held[1:], wanted[1:]) if len(held) == len(wanted) and line != note]
+    # A note opens with its panel's letter in parentheses, after the bullet's mark.
+    out += [f"{RESULTS_PAGE}: the bullet of panel ({note[3]}) in the section {FIGURE_SECTION!r} is not the values file's note of the panel"
+            for line, note in zip(held[1:], wanted[1:]) if len(held) == len(wanted) and line != note]
     return out
 
 
@@ -5294,7 +5779,7 @@ def pair_problems(repo: Path) -> list[str]:
         return missing
     problems = []
     tools = figure.read_registry(REGISTRY)
-    document, _ = figure.build_values(tools, figure.select(figure.discover(repo, None), tools, False), False)
+    document, _ = figure.build_values(tools, figure.select(figure.discover(repo, None, tools), tools, False), False)
     committed = values.read_bytes()
     if figure.values_bytes(document) != committed:
         problems.append("the values file does not recompute from the committed records")
@@ -5323,7 +5808,7 @@ def test_the_committed_texts_of_the_figure_stand_within_the_limits_of_the_pages_
         pytest.skip("the tree holds no figure")
     document = json.loads(values.read_text(encoding="utf-8"))
     assert within_limits(document)
-    assert [note[:4] for note in document["panel_notes"]] == [f"({p['id']}) " for p in document["panels"]]
+    assert letters_of(document) == [f"({p['id']}) " for p in document["panels"]]
     # The README's line of the image is one sentence within the limit of a sentence, its syntax counted in.
     words, sentences = measured(figure_block(document).splitlines()[0])
     assert words == len(document["alt_text"].split()) <= site_metrics.SENTENCE_CAP and len(sentences) == 1
@@ -5337,7 +5822,7 @@ def committed_tree(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / PROVENANCE).mkdir(parents=True)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for record in figure.discover(ROOT, None):
+    for record in figure.discover(ROOT, None, figure.read_registry(REGISTRY)):
         shutil.copy(record["path"], repo / PROVENANCE / record["path"].name)
     for page in (RESULTS_PAGE, PLUGINS_PAGE):
         (repo / page).parent.mkdir(parents=True, exist_ok=True)
@@ -5732,7 +6217,10 @@ def test_the_readme_and_the_results_page_show_the_image_with_the_values_files_te
         (page.replace(f"- {first}\n", f"- {first} One more sentence.\n"),
          [f"{RESULTS_PAGE}: the bullet of panel (a) in {section} is not the values file's note of the panel"]),
         (page.replace(f"- {first}\n", ""),
-         [f"{RESULTS_PAGE}: {section} holds {len(document['panels'])} lines; it is the image line and one bullet a panel, {len(document['panels']) + 1} lines"]),
+         [f"{RESULTS_PAGE}: {section} holds {len(document['panel_notes'])} lines; it is the image line and one bullet a note, {len(document['panel_notes']) + 1} lines"]),
+        # A further note of the plugin panel is held as the first of each panel is.
+        (page.replace(f"- {notes_of(document, 'c')[1]}\n", f"- {notes_of(document, 'c')[1]} One more sentence.\n"),
+         [f"{RESULTS_PAGE}: the bullet of panel (c) in {section} is not the values file's note of the panel"]),
         (page.replace("## The figure\n", "## The image\n"), [f"{RESULTS_PAGE} has no section 'The figure'"]),
     ):
         assert edited != page

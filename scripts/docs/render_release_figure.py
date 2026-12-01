@@ -12,6 +12,20 @@ release record and one population record are required; the plugin record is opti
 it panels (c) and (d) are not drawn. Panel (e) is drawn when the release record holds the block
 `genome_checks`.
 
+Carried records. A comparator's dataset record belongs to the comparator's version and to the
+reference it is scored against; its `scored_with_release` names the release whose comparison tools
+scored it. One that states another release than the release record's is read all the same, carried
+forward, where it holds a comparator at the one version the population record's comparator blocks
+state for that tool (`comparator_concordance` and the tool's block of `wall_time`) and each family
+of its `perl_reference` names the image and the digest that the release record's `perl_reference`
+names for the family. A printed note names a carried record that a panel reads, with the
+comparator's version, the reference and the release it states. Without --records such a record is
+found beside the records that state the README's release, and a dataset record of another
+comparator version or of another reference is left out; named, where a panel would read it, that
+record is refused with the reason. Of two dataset records the release reads for one tool with one
+set of extra arguments, each stating a `date` of its own, the one with the later date is read, with
+a printed note.
+
 Tools. `comparators.tsv` beside this script lists the tools, one row each: `id`, `name`, `role`
 (`released`, `comparator` or `reference`), `record_keys` (the names the records file the tool
 under), `colour_slot`, `concordance_panel` and `speed_panel` (`yes` or `no`) and
@@ -57,7 +71,13 @@ row's entries: a bar per tool at the feature projection with the tool's adjusted
 panel (a), and a plain cross where the record lists the plugin as `absent` for a comparator, in the
 room left of the tick that reads 0, the reason named once in the legend. A comparator's adjusted
 counts are the adjusted counts of its entries; where they hold none the marker is left out, with a
-printed note and the caption's one line. Where an entry states under `adjusted_undetermined` that
+printed note and the caption's one line. Where each entry of such a row that holds no adjusted
+counts names under `not_applied` one or more classes that are not applied, the caption also says
+on which rows the comparator's adjusted F1 is not stated, that its bar has no marker there, and
+which classes the record names in place of adjusted counts, each as the record spells it; rows
+that name the same classes share a sentence, as many of them as a sentence of a note holds, and
+each sentence has its record keys among the values file's `sources`. Where an entry states under
+`adjusted_undetermined` that
 one or more of the comparator's values meet the condition of a declared class that is not applied
 (`values_meeting_condition`), its adjusted F1 is not determined on that row: the marker is left
 out, with a printed note, and one caption line names the rows, its record keys among the values
@@ -172,9 +192,10 @@ the reference, with the comparators. `alt_text` is one sentence of at most 40 wo
 compare which tools against the reference and, after a colon, what each panel shows, in the words that
 open its part of the caption. A sentence past its limit is written without the comparators, or without
 the list of the panels. In a draft both open with the draft's mark as a clause, and the alternative text
-lists no panel. `panel_notes` holds one note a panel, in panel order, of at most 120 words in sentences of
-at most 45: the panel's letter, then the caption's sentences on the panel, a long one cut at its
-semicolons, and what the panel holds as it is drawn. The wall-time panel's note says which circles are
+lists no panel. `panel_notes` holds the panels' notes in panel order, each of at most 120 words in sentences
+of at most 45 and each opening with its panel's letter. A panel's first note is the letter, then the
+caption's sentences on the panel, a long one cut at its semicolons, and what the panel holds as it is
+drawn. The wall-time panel's note says which circles are
 filled and which open, and the order of the tools' circles on a row from the left, since that panel tells
 its tools apart by colour alone. The plugin panel's note says on how many rows each comparator has a
 figure, on how many of those its marker where that is fewer, and on how many a cross, and on how many the
@@ -182,10 +203,16 @@ released tool's adjusted F1 is exactly 1. The note of the panel of counts carrie
 under the panel. The first F1 panel's note also takes what the caption says of every F1 panel: that a
 value is a place, where an F1 of exactly 1 is drawn, with a shorter opening, and what a marker at the
 end of its bar means. The sentences are candidates in a fixed order of rank, taken while the note stays
-within its limits, and one that does not fit stands in the caption alone, as do the caption's sentences on
-the datasets a tool's counts cover, on the row names, on the differing numbers of sets and on a
-comparator's adjusted figure. Each number of rows a note prints, counted from the panel's own values, has
-its entry among the `sources` with what it counts.
+within its limits, and one that does not fit stands in the caption alone, as does the caption's sentence on
+a comparator's adjusted figure. The plugin panel has further notes after its first, so that every number the
+caption states stands in a note: one that opens with the caption's sentence on the datasets a tool's counts
+cover, and one that opens with its sentences on the row names and on the differing numbers of sets. A last one
+holds the caption's sentences on the rows where the record names classes that are not applied in place of a
+comparator's adjusted counts: a page shows the notes and not the caption, and that note says what a bar without
+a marker means on those rows. The long
+sentences are cut into sentences within the limit, a subject that passes a note's words runs on into the
+next note, and a cut sentence that is still past the limit stands in the caption alone. Each number of rows a note prints,
+counted from the panel's own values, has its entry among the `sources` with what it counts.
 
 Two layers. The values layer uses the standard library alone and writes the values file: `image`,
 `canvas`, `alt_text`, `caption_short`, `caption`, `panel_notes`, `notes` (the lines drawn inside the image
@@ -208,7 +235,11 @@ wall times of one tool, dataset and architecture, a registry that is malformed o
 than the figure has fills, a structural-variant cell whose files do not sum to its counts, adjusted
 counts of the released tool that are unequal and round to 1 at nine places (the released version's
 adjusted F1 is exactly 1 or the record is not a shipped state), a plugin record whose `gate` block
-does not say it passed for the released tool, and records that do not all state one release.
+does not say it passed for the released tool, a `not_applied` block of a comparator's entry without
+adjusted counts that is no object or names a class by anything but a word of letters, digits and
+underscores, and records that do not all state one release, a
+carried dataset record apart: the refusal names each record with the release it states and, for a
+dataset record of another release that is not carried forward, the reason.
 --draft draws the last two as a marked draft: a line inside the image, which also opens the caption
 and, as a clause, the short caption and the alternative text, and never under `docs/assets/`. A draft also draws what panel (e) refuses,
 each with a printed note: it leaves out the row of a comparator the block does not list or lists
@@ -252,6 +283,8 @@ VALUES = "docs/assets/comparison.values.json"
 CANVAS = (1080, 1350)
 STAMP_KEY = "values_sha256"
 HEADING = re.compile(r"^## Current release: v(\d+\.\d+\.\d+)\s*$", re.MULTILINE)
+# A record's `date` as two dataset records are ordered by it: year, month and day, which sort as text.
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 REGISTRY_COLUMNS = (
     "id", "name", "role", "record_keys", "colour_slot", "concordance_panel", "speed_panel", "headline_extra_args",
@@ -313,6 +346,11 @@ ADJUSTED_COUNTS = ("adj_intersection", "adj_perl", "adj_rust")
 # tool's values on the row that meet the condition of a declared class that is not applied. At 1 or more the
 # class would set values aside and cannot, so no adjusted F1 stands; at 0 it sets nothing aside.
 UNDETERMINED, UNDETERMINED_COUNT = "adjusted_undetermined", "values_meeting_condition"
+# A comparator entry's classes that are not applied, each a key of the block: the scorer names there a class
+# that would set a tuple of the entry aside, and such an entry holds no adjusted counts. A class is named by
+# one word, which a note carries as it stands.
+NOT_APPLIED = "not_applied"
+CLASS_NAME = re.compile(r"[A-Za-z0-9_]+")
 # Per plugin whose reference ran its module with stand-in files, the caption's clause.
 STAND_IN_CLAUSES = {
     "LoFTEE": "LoFTEE's reference ran with stand-ins for the MaxEntScan files its module bundles",
@@ -361,6 +399,12 @@ SUPPORT_LEFT_OUT = "The panel of the plugins each tool reads is left out: the re
 ADJUSTED_NOTE = "On a comparator's adjusted F1 the record's note reads: \"{sentence}\""
 ADJUSTED_LEFT_OUT = "{tools}'s adjusted F1 is left out where no record holds its adjusted counts."
 ADJUSTED_UNDETERMINED = "{tool}'s adjusted F1 is not determined on {rows}."
+# The caption's sentence, which is also a note of the plugin panel, on the rows whose entries name classes that
+# are not applied in place of adjusted counts: `{classes}` are the names as the record spells them.
+ADJUSTED_NOT_APPLIED = (
+    "{tool}'s adjusted F1 is not stated on {rows}, where its bar has no marker: for {those} the record names the class{plural} {classes} "
+    "as not applied, in place of adjusted counts."
+)
 ADJUSTED_EMPTY = "{tool}'s adjusted F1 is left out on {rows}, where every tuple of the row is set aside and none is left to score."
 # The caption's sentence on concordance, which stands only over records whose every adjusted F1 of the released
 # tool is exactly 1, and the sentence that stands in its place over any other record.
@@ -392,19 +436,22 @@ AGREE_SENTENCE = "A marker standing at the end of its bar means that the tool's 
 # over different numbers of sets, and the place of an F1 of exactly 1. The last two strings are the keys the
 # values file names for the sentences before them.
 NAMES_SENTENCE = "The plugin panel's {rows} rows carry {names} row names for {plugins} plugin{plural}: {doubled}."
-UNEVEN_SENTENCE = (
-    "A row's figure sums the per-feature entries that the record holds for the tool on the row's own dataset or corpus, each scored by "
-    "itself, and the tools differ in the number of those entries on {count} row{plural}: {rows}."
-)
+UNEVEN_SUMS = "A row's figure sums the per-feature entries that the record holds for the tool on the row's own dataset or corpus, each scored by itself"
+UNEVEN_DIFFER = "the tools differ in the number of those entries on {count} row{plural}: {rows}"
+UNEVEN_SENTENCE = f"{UNEVEN_SUMS}, and {UNEVEN_DIFFER}."
 # The sentence of the caption on the datasets a tool's counts cover on the plugin
 # panel's rows scored on real data, which names the bar by no second word: its clause for a tool whose rows sum
 # population datasets, with the builds' datasets and the rows that cover fewer, its clause for a tool whose
 # every such row is of ClinVar alone, and the key the values file names for the sentence.
 COVERAGE_SENTENCE = "On a row of a plugin verified on real data, {clauses}."
-COVERAGE_SUMMED = (
+COVERAGE_OVER = (
     "{tool}'s counts are summed over the genome-wide ClinVar dataset of the row's genome build and whole-genome population datasets of "
-    "that build ({builds}){fewer}"
+    "that build"
 )
+COVERAGE_SUMMED = COVERAGE_OVER + " ({builds}){fewer}"
+# The sentence that closes the same account in a note of the plugin panel, where each tool's clause is a sentence
+# of its own without the builds' datasets: the datasets of each build, with the tools whose rows sum them.
+COVERAGE_BUILDS = "For {tools}, the population datasets of a build are {builds}."
 COVERAGE_FEWER = ", except on {rows}"
 COVERAGE_ALONE = "{tool}'s counts are of the genome-wide ClinVar dataset of the row's genome build alone"
 COVERAGE_KEY = (
@@ -555,6 +602,71 @@ def stated_release(data: dict):
     return scored.get("version") if isinstance(scored, dict) else None
 
 
+def states_another(record: dict, release) -> bool:
+    """Whether a record is a comparator's dataset record that states, as text, another release than `release`."""
+    stated = stated_release(record["data"])
+    return record["kind"] == "datasets" and isinstance(stated, str) and isinstance(release, str) and stated != release
+
+
+def reference_text(block) -> str | None:
+    """The image and the digest a reference block names, as one text; None where either is no text."""
+    named = [block.get(key) if isinstance(block, dict) else None for key in ("image", "digest")]
+    return f"{named[0]} with the digest {named[1]}" if all(isinstance(value, str) and value for value in named) else None
+
+
+def comparator_versions(population: dict, tool: dict) -> list[str]:
+    """The versions the population record's comparator blocks state for `tool`, each once and as the figure
+    prints a version: the block `comparator_concordance`, where it names the tool, and the tool's block of
+    `wall_time`."""
+    scored, wall = population["data"].get("comparator_concordance"), population["data"].get("wall_time")
+    stated = [scored.get("engine_version")] if isinstance(scored, dict) and scored.get("engine") in tool["keys"] else []
+    if isinstance(wall, dict):
+        stated += [wall[key].get("engine_version") for key in tool["keys"] if isinstance(wall.get(key), dict)]
+    return list(dict.fromkeys(version_text(tool, version) for version in stated if isinstance(version, str) and version))
+
+
+def not_carried(record: dict, tools: list[dict], release: dict, population: dict) -> str | None:
+    """Why the release of `release` and `population` does not read a comparator's dataset record that states
+    another release, or None where it reads it, carried forward: the record holds a comparator at the one
+    version the population record's comparator blocks state for that tool, and each family of its
+    `perl_reference` names the image and the digest that the release record's `perl_reference` names for the
+    family."""
+    data = record["data"]
+    tool = tool_of(tools, data.get("engine"))
+    if tool is None or tool["role"] != "comparator":
+        return f"the registry lists {data.get('engine')!r} as no comparator"
+    held = data.get("engine_version")
+    held = version_text(tool, held) if isinstance(held, str) and held else None
+    stated = comparator_versions(population, tool)
+    if held is None or stated != [held]:
+        return f"it holds {tool['name']} at {held or 'no version'} and {population['file']} states {and_list(stated) or 'no version'}"
+    theirs, ours = data.get("perl_reference"), release["data"].get("perl_reference")
+    if not isinstance(theirs, dict) or not theirs:
+        return "it names no reference under perl_reference"
+    for family, block in theirs.items():
+        scored, named = reference_text(block), reference_text(ours.get(family) if isinstance(ours, dict) else None)
+        if scored is None or scored != named:
+            return (
+                f"its perl_reference.{family} names {scored or 'no image and digest'} and that of {release['file']} names "
+                f"{named or 'no image and digest'}"
+            )
+    return None
+
+
+def carried_note(record: dict, tools: list[dict], release: dict) -> str:
+    """The note on a carried record that a panel reads: the comparator's version and the reference it holds,
+    the release it states and the release that reads it."""
+    data = record["data"]
+    tool, released = tool_of(tools, data["engine"]), next(tool for tool in tools if tool["role"] == "released")
+    reference = next(tool for tool in tools if tool["role"] == "reference")
+    scored = dict.fromkeys(image_release(block, f"{record['file']} perl_reference.{family}") for family, block in data["perl_reference"].items())
+    return (
+        f"note: {record['file']} holds {tool['name']} {version_text(tool, data['engine_version'])} scored against {reference['name']} "
+        f"{and_list(list(scored))} with the comparison tools of {released['name']} {stated_release(data)}; the figure reads it for "
+        f"{released['name']} {stated_release(release['data'])}, whose records state that version and that reference"
+    )
+
+
 def current_release(readme: Path) -> str:
     """The version the README's current-release heading names."""
     if not readme.is_file():
@@ -565,10 +677,12 @@ def current_release(readme: Path) -> str:
     return found[0]
 
 
-def discover(repo: Path, paths: list[Path] | None) -> list[dict]:
+def discover(repo: Path, paths: list[Path] | None, tools: list[dict]) -> list[dict]:
     """The records the figure reads. Named files must each be a record the figure reads; the members of a
     named directory, and of the provenance directory when nothing is named, are kept when they are one, and
-    the provenance directory's also only when they state the README's release."""
+    the provenance directory's also only when they state the README's release or are a comparator's dataset
+    record that the one release record and the one population record of that release carry forward
+    (`not_carried`)."""
     release = None
     if paths is None:
         release = f"v{current_release(repo / 'README.md')}"
@@ -586,7 +700,13 @@ def discover(repo: Path, paths: list[Path] | None) -> list[dict]:
         else:
             fail(f"no {path}")
     if release is not None:
-        records = [record for record in records if stated_release(record["data"]) == release]
+        own = {kind: [r for r in records if r["kind"] == kind and stated_release(r["data"]) == release] for kind in ("release", "population")}
+        one = all(len(found) == 1 for found in own.values())
+        records = [
+            record for record in records if stated_release(record["data"]) == release or (
+                one and states_another(record, release) and not_carried(record, tools, own["release"][0], own["population"][0]) is None
+            )
+        ]
     return records
 
 
@@ -630,11 +750,37 @@ def one_run_per_tool(records: list[dict], kind: str, tools: list[dict]) -> dict[
     return chosen
 
 
+def newest_runs(records: list[dict], tools: list[dict], admitted: list[dict]) -> tuple[list[dict], list[str]]:
+    """`records` less each comparator dataset record that stands beside one of a later date, and a note on
+    each choice: of the records among `admitted` that hold one tool with one set of extra arguments, the one
+    with the latest `date` stays, where each states a date of its own."""
+    dropped: list[int] = []
+    notes = []
+    for tool in tools:
+        groups: dict[str, list[dict]] = {}
+        for record in admitted:
+            words = extra_args(record, tool)
+            if words is not None:
+                groups.setdefault(words, []).append(record)
+        for words, runs in groups.items():
+            dates = [record["data"].get("date") for record in runs]
+            if len(runs) < 2 or not all(isinstance(date, str) and DATE.fullmatch(date) for date in dates) or len(set(dates)) != len(dates):
+                continue
+            newest = max(runs, key=lambda record: record["data"]["date"])
+            dropped += [id(record) for record in runs if record is not newest]
+            notes.append(
+                f"note: {len(runs)} {KIND_NAMES['datasets']}s hold {tool['name']} run with {repr(words) if words else 'no extra arguments'} "
+                f"({', '.join(r['file'] for r in runs)}); the figure reads the one with the latest date, {newest['file']}"
+            )
+    return [record for record in records if id(record) not in dropped], notes
+
+
 def select(records: list[dict], tools: list[dict], draft: bool) -> dict:
     """The records by the part they play: {release, population, plugins (or None), datasets and walltime (per
-    tool id), read (every record a panel reads, in a fixed order)}. Refused by name: no record or several of a
-    kind read once, records that do not all state one release, and a plugin record that did not pass its gate
-    for the released tool; --draft admits the last two."""
+    tool id), read (every record a panel reads, in a fixed order), notes (on the dataset records chosen: a
+    carried record that is read, and the newest of several)}. Refused by name: no record or several of a
+    kind read once, records that do not all state one release, a carried dataset record apart, and a plugin
+    record that did not pass its gate for the released tool; --draft admits the last two."""
     chosen: dict = {}
     for kind, required in (("release", True), ("population", True), ("plugins", False)):
         found = [record for record in records if record["kind"] == kind]
@@ -643,6 +789,12 @@ def select(records: list[dict], tools: list[dict], draft: bool) -> dict:
         if required and not found:
             fail(f"no {KIND_NAMES[kind]} is among the records")
         chosen[kind] = found[0] if found else None
+    # A dataset record that states another release is carried forward or is not, for the reason kept by its id.
+    own = stated_release(chosen["release"]["data"])
+    reasons = {id(r): not_carried(r, tools, chosen["release"], chosen["population"]) for r in records if states_another(r, own)}
+    carried = [r for r in records if id(r) in reasons and reasons[id(r)] is None]
+    admitted = [r for r in records if r["kind"] == "datasets" and (stated_release(r["data"]) == own or any(r is c for c in carried))]
+    records, chosen["notes"] = newest_runs(records, tools, admitted)
     chosen["datasets"] = one_run_per_tool(records, "datasets", tools)
     chosen["walltime"] = one_run_per_tool(records, "walltime", tools)
     read = [chosen["release"], chosen["population"]]
@@ -653,13 +805,18 @@ def select(records: list[dict], tools: list[dict], draft: bool) -> dict:
     if chosen["plugins"] is not None:
         read.append(chosen["plugins"])
     chosen["read"] = read
+    carried = [record for record in read if any(record is other for other in carried)]
+    chosen["notes"] += [carried_note(record, tools, chosen["release"]) for record in carried]
 
     releases = {record["file"]: stated_release(record["data"]) for record in read}
     for name, release in releases.items():
         if release is not None and not isinstance(release, str):
             fail(f"{name} states a release that is no text: {release!r}")
-    if (len(set(releases.values())) != 1 or None in releases.values()) and not draft:
-        stated = "; ".join(f"{name} states {release or 'none'}" for name, release in releases.items())
+    # A carried record is held to its comparator's version and its reference, and to no release.
+    held = {name: release for name, release in releases.items() if all(name != record["file"] for record in carried)}
+    if (len(set(held.values())) != 1 or None in held.values()) and not draft:
+        why = {record["file"]: f" and is not carried forward: {reasons[id(record)]}" for record in read if reasons.get(id(record))}
+        stated = "; ".join(f"{name} states {release or 'none'}{why.get(name, '')}" for name, release in held.items())
         fail(f"the records do not all state one release ({stated}); --draft draws a marked draft from them")
     released = next(tool for tool in tools if tool["role"] == "released")
     plugins = chosen["plugins"]
@@ -761,6 +918,7 @@ class Reader:
         self.printed: list[str] = []
         self.unadjusted: list[str] = []
         self.undetermined: dict[str, list[tuple[str, str]]] = {}
+        self.unapplied: dict[str, list[tuple[str, tuple[str, ...], str]]] = {}
         self.emptied: dict[str, list[tuple[str, str]]] = {}
         self.uneven: list[tuple[str, dict[str, int], dict[str, str]]] = []
         self.population: dict[str, tuple[str, str]] = {}
@@ -846,6 +1004,11 @@ class Reader:
         not determined: print a note and keep the row and its key for the caption's line."""
         self.note(f"note: {record['file']} states that {tool['name']}'s adjusted F1 is not determined on {label}; the figure omits that marker")
         self.undetermined.setdefault(tool["name"], []).append((label, key))
+
+    def unapplied_marker(self, tool: dict, label: str, classes: list[str], key: str) -> None:
+        """Keep, for the texts, a row on which a comparator's adjusted marker is left out and its entries name
+        classes that are not applied in place of adjusted counts: the row, those classes and their key."""
+        self.unapplied.setdefault(tool["name"], []).append((label, tuple(classes), key))
 
     def emptied_marker(self, tool: dict, label: str, record: dict, key: str) -> None:
         """Leave out a tool's adjusted marker on a row whose adjusted counts hold no tuple on either side: every
@@ -1340,6 +1503,33 @@ def entry_key(parts: list[tuple[tuple, list]], engine: str, projection: str, cou
     return f"{' and '.join(entry_selector(key, engine, projection, sets) for key, sets in parts)}: {', '.join(counts)}{summed}"
 
 
+def classes_not_applied(parts: list[tuple[tuple, list]], engine: str) -> tuple[list[str], str] | None:
+    """The classes that the per-feature entries of a row name under `not_applied` in place of adjusted counts,
+    each once in record order, with the values file's key for them, which names the entries that name one. The
+    row's entries are given as `entry_key` takes them. None where an entry without adjusted counts names no
+    class, since the record does not say why that entry holds none. A block that is no object, or that names
+    a class by anything but a word of letters, digits and underscores, is refused by name."""
+    classes: list[str] = []
+    naming = []
+    for key, sets in parts:
+        named: list[str] = []
+        for entry, where in sets:
+            if all(held in entry for held in ADJUSTED_COUNTS):
+                continue
+            block = entry.get(NOT_APPLIED)
+            if block is None or block == {}:
+                return None
+            if not isinstance(block, dict) or not all(isinstance(name, str) and CLASS_NAME.fullmatch(name) for name in block):
+                fail(f"{where}.{NOT_APPLIED} names no class by a word of letters, digits and underscores: {block!r}")
+            named.extend(block)
+        if named:
+            classes += named
+            naming.append((key, sets))
+    if not classes:
+        return None
+    return list(dict.fromkeys(classes)), f"{' and '.join(entry_selector(key, engine, 'feature', sets) for key, sets in naming)}: {NOT_APPLIED}"
+
+
 def dataset_families(labels: list[str]) -> list[str]:
     """The plain names of the datasets `labels` name, in their order: labels that open with one word name one
     dataset in several releases, which goes by the leading words they share. Each label holds a word, which
@@ -1412,7 +1602,9 @@ def plugin_row(reader: Reader, index: dict, absent: dict, engines: dict, row_key
     """One row of panel (c): the released tool's per-feature raw bar and adjusted marker; a comparator's
     per-feature raw bar, with its adjusted marker where every entry of the row holds its adjusted counts and
     none states that the adjusted figure is not determined, or the record's reason where it lists the plugin
-    as absent for the comparator. A gate row without the released tool's entry, or one that neither scores a comparator of the record per
+    as absent for the comparator. A comparator's row without its marker whose entries name classes that are
+    not applied in place of adjusted counts is kept for the texts with those classes.
+    A gate row without the released tool's entry, or one that neither scores a comparator of the record per
     feature nor lists the plugin as absent for it, is refused, or noted in a draft. No per-allele figure is
     read: none is drawn.
 
@@ -1491,6 +1683,9 @@ def plugin_row(reader: Reader, index: dict, absent: dict, engines: dict, row_key
                     reader.emptied_marker(tool, label, plugins, key)
                 else:
                     reader.comparator_marker(values, tool, adjusted, where, plugins, key, label)
+                    named = None if held else classes_not_applied(parts, engine)
+                    if named:
+                        reader.unapplied_marker(tool, label, *named)
         if gate and not feature and (plugin, engine) in absent:
             values.append(reader.value(tool, "text", absent[(plugin, engine)], plugins, f"absent[plugin={plugin},engine={engine}].reason"))
         elif gate and engine and not feature:
@@ -1810,17 +2005,21 @@ def plugin_clauses(reader: Reader, panel: dict) -> list[str]:
     return clauses
 
 
-def coverage_sentence(reader: Reader) -> str | None:
+def coverage_sentence(reader: Reader) -> tuple[str | None, list[str]]:
     """The one sentence on the datasets each tool's figure covers on the rows scored on real data, from the
     entries each row sums, the released tool first: the population datasets a tool's rows sum beside ClinVar,
     assembly by assembly and each as the population record labels it, then every row of the tool that covers
     fewer, with what it covers; a tool none of whose rows sums a population dataset covers ClinVar alone. The
-    sentence is kept with its records and key; None where no row scored on real data carries a bar."""
-    clauses = []
+    sentence is kept with its records and key; None where no row scored on real data carries a bar. With it
+    come the same clauses as the sentences of a note: one a tool without the builds' datasets, then one for
+    each list of builds' datasets, naming the tools whose rows sum it."""
+    clauses, cut = [], []
+    summing: dict[str, list[str]] = {}
     for tool in sorted(concordance_tools(reader), key=lambda tool: tool["role"] != "released"):
         rows = [(label, assembly, held) for named, label, assembly, held in reader.coverage if named["id"] == tool["id"]]
         if not any(held for _, _, held in rows):
             clauses += [COVERAGE_ALONE.format(tool=tool["name"])] if rows else []
+            cut += [COVERAGE_ALONE.format(tool=tool["name"])] if rows else []
             continue
         found: dict[str, set[str]] = {}
         for _, assembly, held in rows:
@@ -1836,11 +2035,16 @@ def coverage_sentence(reader: Reader) -> str | None:
             if held != full.get(assembly):
                 fewer.setdefault(f"ClinVar and {named(held)}" if held else "ClinVar alone", []).append(label)
         listed = and_list([f"{and_list(labels)} ({covers})" for covers, labels in fewer.items()])
-        clauses.append(COVERAGE_SUMMED.format(tool=tool["name"], builds=builds, fewer=COVERAGE_FEWER.format(rows=listed) if fewer else ""))
+        except_on = COVERAGE_FEWER.format(rows=listed) if fewer else ""
+        clauses.append(COVERAGE_SUMMED.format(tool=tool["name"], builds=builds, fewer=except_on))
+        cut.append(COVERAGE_OVER.format(tool=tool["name"]) + except_on)
+        summing.setdefault(builds, []).append(tool["name"])
     if not clauses:
-        return None
+        return None, []
     whose = {"file": f"{reader.chosen['plugins']['file']} and {reader.chosen['population']['file']}"}
-    return reader.source(COVERAGE_SENTENCE.format(clauses="; ".join(clauses)), whose, COVERAGE_KEY)
+    sentences = [COVERAGE_SENTENCE.format(clauses=cut[0]), *(f"{clause}." for clause in cut[1:])]
+    sentences += [COVERAGE_BUILDS.format(tools=and_list(names), builds=builds) for builds, names in summing.items()]
+    return reader.source(COVERAGE_SENTENCE.format(clauses="; ".join(clauses)), whose, COVERAGE_KEY), sentences
 
 
 def stand_in_sentences(reader: Reader) -> list[str]:
@@ -1949,6 +2153,27 @@ def row_counts(reader: Reader, panel: dict) -> list[tuple[int, list[str], list[t
     return out
 
 
+def unapplied_sentences(tool: str, classes: tuple[str, ...], labels: list[str]) -> list[tuple[str, int]]:
+    """The sentences on the rows, `labels`, whose entries name `classes` as not applied in place of the adjusted
+    counts of `tool`, each with the number of rows it names. A sentence names the rows in the order given, as
+    many as keep it within NOTE_SENTENCE_WORDS words with a note's letter counted in and one at least; the rows
+    after them open the next sentence."""
+    def stated(rows: list[str]) -> str:
+        return ADJUSTED_NOT_APPLIED.format(
+            tool=tool, rows=and_list(rows), those="that row" if len(rows) == 1 else "those rows",
+            plural="" if len(classes) == 1 else "es", classes=and_list(list(classes)),
+        )
+
+    sentences, start = [], 0
+    while start < len(labels):
+        end = len(labels)
+        while end - start > 1 and len(stated(labels[start:end]).split()) >= NOTE_SENTENCE_WORDS:
+            end -= 1
+        sentences.append((stated(labels[start:end]), end - start))
+        start = end
+    return sentences
+
+
 def first_fitting(wordings: list[str], limit: int) -> str:
     """The first of `wordings` that holds no more than `limit` words, or the last of them."""
     return next((wording for wording in wordings if len(wording.split()) <= limit), wordings[-1])
@@ -1977,6 +2202,26 @@ def fitted_note(reader: Reader, letter: str, candidates: list[tuple[int, list[st
     return " ".join([f"({letter})", *(taken[index] for index in sorted(taken))])
 
 
+def further_notes(letter: str, subjects: list[list[str]]) -> list[str]:
+    """A panel's notes after its first. Each of `subjects` is the sentences on one subject, and opens a note:
+    the letter, then the sentences in the order given, a new note begun where the next sentence would take the
+    note past NOTE_WORDS. A sentence that could not open a note within NOTE_SENTENCE_WORDS, the letter counted
+    with it, is left to the caption, and a subject none of whose sentences is taken has no note."""
+    notes: list[list[str]] = []
+    for sentences in subjects:
+        words = NOTE_WORDS
+        for stated in sentences:
+            length = len(stated.split())
+            if length + 1 > NOTE_SENTENCE_WORDS:
+                continue
+            if words + length > NOTE_WORDS:
+                notes.append([f"({letter})"])
+                words = 1
+            notes[-1].append(stated)
+            words += length
+    return [" ".join(note) for note in notes]
+
+
 def texts(reader: Reader, panels: list[dict]) -> dict:
     """The texts of the values file, every number and version from the records: `caption`, `caption_short`,
     `alt_text`, `panel_notes` and `notes`, the lines drawn inside the image; the panel of counts is given its
@@ -1984,8 +2229,12 @@ def texts(reader: Reader, panels: list[dict]) -> dict:
     whose every adjusted F1 of that tool is exactly 1; over any other it says that the render is a draft of a
     state that is not shipped. A panel's note is fitted from the caption's sentences on the panel, short forms
     of two of them, and what the panel holds as it is drawn; the sentences of the caption on every F1 panel are
-    candidates of the first F1 panel's note."""
+    candidates of the first F1 panel's note. The caption's sentences on the plugin panel that state a number
+    and are no candidate of its note stand in further notes of that panel, by subject: the datasets a tool's
+    counts cover, then the panel's rows. Its sentences on the rows where the record names classes that are not
+    applied in place of a comparator's adjusted counts stand in a last note of the panel."""
     by_id = {panel["id"]: panel for panel in panels}
+    further: dict[str, list[list[str]]] = {panel["id"]: [] for panel in panels}
     released = reader.released["name"]
     comparators = [reader.label(tool) for tool in reader.tools if tool["role"] == "comparator" and tool["id"] in reader.drawn]
     lead = f"{reader.label(reader.released)} against {reader.label(reader.reference)}"
@@ -2057,7 +2306,8 @@ def texts(reader: Reader, panels: list[dict]) -> dict:
         note("b", 2, apart[1])
     notes = []
     if "c" in by_id:
-        covered = coverage_sentence(reader)
+        covered, datasets = coverage_sentence(reader)
+        further["c"] = [datasets, [], []]
         whose = "its tool's" if marked("c") else f"{released}'s"
         reading = ["The bar is each tool's per-feature raw F1", f"the marker {whose} adjusted F1", f"{JOIN_CLAUSE}, as in (a)"]
         crossed = next((v for g in by_id["c"]["groups"] for r in g["rows"] for v in r["values"] if v["kind"] == "text"), None)
@@ -2126,10 +2376,13 @@ def texts(reader: Reader, panels: list[dict]) -> dict:
                 rows=rows, names=len(reader.row_names), plugins=len(held), plural="" if len(held) == 1 else "s", doubled=and_list(doubled),
             )
             caption.append(reader.source(stated, plugins, "rows: plugin"))
+            further["c"][1].append(stated)
         if reader.uneven:
             listed = [f"{label} ({', '.join(f'{name} {number}' for name, number in sets.items())})" for label, sets, _ in reader.uneven]
-            stated = UNEVEN_SENTENCE.format(count=len(listed), plural="" if len(listed) == 1 else "s", rows=and_list(listed))
+            uneven = {"count": len(listed), "plural": "" if len(listed) == 1 else "s", "rows": and_list(listed)}
+            stated = UNEVEN_SENTENCE.format(**uneven)
             caption.append(reader.source(stated, plugins, UNEVEN_KEY))
+            further["c"][1] += [f"{UNEVEN_SUMS}.", sentence(UNEVEN_DIFFER.format(**uneven))]
             # Each number of sets the sentence prints, in the sentence's order, with the entries it counts.
             for _, sets, keys in reader.uneven:
                 for name, number in sets.items():
@@ -2143,6 +2396,18 @@ def texts(reader: Reader, panels: list[dict]) -> dict:
         caption.append(ADJUSTED_NOTE.format(sentence=stated))
     if reader.unadjusted:
         caption.append(ADJUSTED_LEFT_OUT.format(tools=and_list(reader.unadjusted)))
+    for name, rows in reader.unapplied.items():
+        # The rows that name the same classes share a sentence, which the caption and a note of the plugin panel hold.
+        shared: dict[tuple[str, ...], list[tuple[str, str]]] = {}
+        for label, classes, key in rows:
+            shared.setdefault(classes, []).append((label, key))
+        for classes, named in shared.items():
+            first = 0
+            for line, number in unapplied_sentences(name, classes, [label for label, _ in named]):
+                drawn_from = "; ".join(key for _, key in named[first:first + number])
+                caption.append(reader.source(line, reader.chosen["plugins"], drawn_from))
+                further["c"][2].append(line)
+                first += number
     for name, rows in reader.undetermined.items():
         line = ADJUSTED_UNDETERMINED.format(tool=name, rows=and_list([label for label, _ in rows]))
         caption.append(reader.source(line, reader.chosen["plugins"], "; ".join(key for _, key in rows)))
@@ -2181,7 +2446,10 @@ def texts(reader: Reader, panels: list[dict]) -> dict:
         "alt_text": first_fitting(alts, ALT_WORDS),
         "caption_short": first_fitting(shorts, CAPTION_SHORT_WORDS),
         "caption": caption_text,
-        "panel_notes": [fitted_note(reader, panel["id"], candidates[panel["id"]]) for panel in panels],
+        "panel_notes": [
+            note for panel in panels
+            for note in (fitted_note(reader, panel["id"], candidates[panel["id"]]), *further_notes(panel["id"], further[panel["id"]]))
+        ],
         "notes": notes,
     }
 
@@ -2191,6 +2459,8 @@ def build_values(tools: list[dict], chosen: dict, draft: bool) -> tuple[dict, li
     name and version, the caption and its short form, the alternative text, each panel's note, the note lines
     and the record keys of what the texts state beyond the plotted numbers."""
     reader = Reader(tools, chosen, draft)
+    for note in chosen["notes"]:
+        reader.note(note)
     read_versions(reader)
     check_one_configuration(reader)
     panel_records = {"a": chosen["release"], "b": chosen["population"], "c": chosen["plugins"], "d": chosen["plugins"], "e": chosen["release"]}
@@ -3488,7 +3758,7 @@ def main(argv: list[str] | None = None) -> None:
                 fail(f"--draft writes no file under docs/assets/: {path}")
 
     tools = read_registry(args.registry)
-    chosen = select(discover(args.repo, args.records), tools, args.draft)
+    chosen = select(discover(args.repo, args.records, tools), tools, args.draft)
     document, printed = build_values(tools, chosen, args.draft)
     body = values_bytes(document)
     digest = hashlib.sha256(body).hexdigest()

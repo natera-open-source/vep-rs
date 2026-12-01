@@ -6,6 +6,7 @@ support table."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import statistics
@@ -632,3 +633,190 @@ def test_the_release_wall_time_runs_time_ensembl_vep_without_its_statistics_repo
     script = (ROOT / "scripts" / "concordance" / "run_clone_measurement.sh").read_text(encoding="utf-8")
     assert "--no_headers --no_stats --quiet --force_overwrite" in script
     assert render.STATISTICS_FLAG not in script
+
+
+EARLIER_VERSION = "1.2.2"
+EARLIER_NAME = f"plugin-walltime-v{EARLIER_VERSION}.json"
+CLASS_KEYS = ("instance_type", "cpu", "host_vcpu_count", "local_nvme")
+
+
+def earlier_record():
+    """The record of the release before: the same rows, timed for that release."""
+    data = record()
+    data["release"] = f"v{EARLIER_VERSION}"
+    data["engines"]["vep-rs"]["version"] = f"v{EARLIER_VERSION}"
+    return data
+
+
+def carrying_record(engine="ensembl-vep"):
+    """A record of the release whose times of one engine are the earlier record's."""
+    data = record()
+    data["engines"][engine]["carried_from"] = {"release": f"v{EARLIER_VERSION}", "record": EARLIER_NAME, "sha256": "0" * 64}
+    return data
+
+
+def test_a_record_that_carries_an_engine_names_the_release_its_times_were_timed_for(tmp_path):
+    path = tree(tmp_path, {RECORD_NAME: carrying_record(), EARLIER_NAME: earlier_record()})
+    render.main(["--repo", str(tmp_path)])
+    render.main(["--repo", str(tmp_path), "--check"])
+    # The Method list's first item gives each engine a machine of its own, and one item more, below the timed
+    # span's, names the release the carried times belong to and the record that states them.
+    timed_together = "- For a row and architecture both engines ran on one machine: "
+    timed_span = "- The timed span is the engine's process alone.\n"
+    carried = (
+        f"- Ensembl VEP's times are the ones timed for vep-rs {EARLIER_VERSION} on the same rows, inputs and machine classes, which "
+        f"[`docs/concordance-provenance/{EARLIER_NAME}`](../concordance-provenance/{EARLIER_NAME}) states.\n"
+    )
+    assert SECTION.count(timed_together) == SECTION.count(timed_span) == 1
+    section = SECTION.replace(timed_together, "- For a row and architecture each engine ran on a machine of its own: ").replace(timed_span, timed_span + carried)
+    page = path.read_text(encoding="utf-8")
+    assert page == BEFORE + render.BEGIN + "\n" + section + render.END + "\n" + AFTER
+    status, output = website_check(tmp_path, between_the_markers(page))
+    assert status == 0 and "Gate: PASS" in output, output
+
+
+def test_the_carried_record_of_an_earlier_release_leaves_the_shown_record_the_release_s_own(tmp_path):
+    path = tree(tmp_path, {RECORD_NAME: carrying_record(), EARLIER_NAME: earlier_record()})
+    render.main(["--repo", str(tmp_path)])
+    text = path.read_text(encoding="utf-8")
+    assert f"The engines timed are vep-rs v{VERSION} and Ensembl VEP 999.1." in text and f"vep-rs v{EARLIER_VERSION}" not in text
+    assert f"Every timed run is in [`docs/concordance-provenance/{RECORD_NAME}`]" in text
+
+
+def carried_from(engine="ensembl-vep", **fields):
+    def change(data):
+        data["engines"][engine]["carried_from"].update(fields)
+
+    return change
+
+
+def carried_on_both_engines(data):
+    data["engines"]["vep-rs"]["carried_from"] = dict(data["engines"]["ensembl-vep"]["carried_from"])
+
+
+def carried_from_no_object(data):
+    data["engines"]["ensembl-vep"]["carried_from"] = EARLIER_NAME
+
+
+def carried_on_the_release_s_engine(data):
+    data["engines"]["vep-rs"]["carried_from"] = data["engines"]["ensembl-vep"].pop("carried_from")
+
+
+def an_earlier_record_that_carries():
+    data = earlier_record()
+    data["engines"]["ensembl-vep"]["carried_from"] = {"release": "v1.2.1", "record": "plugin-walltime-v1.2.1.json", "sha256": "0" * 64}
+    return data
+
+
+NOT_THAT_RELEASE_S = (
+    f"{RECORD_NAME}: the times of ensembl-vep are carried from docs/concordance-provenance/{EARLIER_NAME}, "
+    f"which is not the plugin wall-time record of v{EARLIER_VERSION} in this tree"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "earlier", "message"),
+    [
+        (carried_from_no_object, earlier_record(), f"{RECORD_NAME}: `carried_from` of ensembl-vep does not name a release vX.Y.Z and a record's file name"),
+        (carried_from(release=EARLIER_VERSION), earlier_record(), f"{RECORD_NAME}: `carried_from` of ensembl-vep does not name a release vX.Y.Z and a record's file name"),
+        (carried_from(record=f"elsewhere/{EARLIER_NAME}"), earlier_record(),
+         f"{RECORD_NAME}: `carried_from` of ensembl-vep does not name a release vX.Y.Z and a record's file name"),
+        (carried_on_both_engines, earlier_record(), f"{RECORD_NAME}: both engines carry their times from another record; one engine is timed for the release"),
+        (None, None, NOT_THAT_RELEASE_S),
+        (None, dict(earlier_record(), release="v1.2.1"), NOT_THAT_RELEASE_S),
+        (None, dict(earlier_record(), record="another-kind"), NOT_THAT_RELEASE_S),
+        (carried_on_the_release_s_engine, earlier_record(),
+         f"{RECORD_NAME}: vep-rs carries its times from another record; the release's own engine is timed for the release"),
+        (carried_from(release=f"v{VERSION}", record=RECORD_NAME), earlier_record(),
+         f"{RECORD_NAME}: the times of ensembl-vep are carried from the record of v{VERSION}, which is no release before v{VERSION}"),
+        (carried_from(release="v1.10.0", record="plugin-walltime-v1.10.0.json"), earlier_record(),
+         f"{RECORD_NAME}: the times of ensembl-vep are carried from the record of v1.10.0, which is no release before v{VERSION}"),
+        (None, an_earlier_record_that_carries(),
+         f"{RECORD_NAME}: the times of ensembl-vep are carried from docs/concordance-provenance/{EARLIER_NAME}, which does not time ensembl-vep itself"),
+    ],
+    ids=["no-object", "release-not-a-version", "a-path", "both-engines", "no-such-record", "record-of-another-release", "another-kind-of-record",
+         "the-release-s-engine", "its-own-release", "a-later-release", "a-record-that-carries"],
+)
+def test_a_carried_engine_the_section_cannot_name_is_refused(tmp_path, change, earlier, message):
+    data = carrying_record()
+    if change:
+        change(data)
+    path = tree(tmp_path, {RECORD_NAME: data} | ({EARLIER_NAME: earlier} if earlier else {}))
+    before = path.read_bytes()
+    with pytest.raises(SystemExit) as excinfo:
+        render.main(["--repo", str(tmp_path)])
+    assert excinfo.value.code == f"ERROR: [render_plugin_wall_time] {message}"
+    assert path.read_bytes() == before
+
+
+def carried_differences(data, files):
+    """Where a record states its carried engine otherwise than the record it names, one line a difference;
+    `files` maps each file name of the records directory to its bytes, and both records' numbers are read as
+    `json.loads` reads them. A record that carries no engine gives none."""
+    lines = []
+    for engine, block in data["engines"].items():
+        source = block.get("carried_from")
+        if source is None:
+            continue
+        held = files.get(source["record"])
+        if held is None:
+            lines.append(f"{source['record']} is no file of the records directory")
+            continue
+        if hashlib.sha256(held).hexdigest() != source["sha256"]:
+            lines.append(f"{source['record']} is not the bytes carried_from.sha256 names")
+        earlier = json.loads(held)
+        if (earlier.get("record"), earlier.get("release")) != ("plugin-walltime", source["release"]):
+            lines.append(f"{source['record']} is not the plugin wall-time record of {source['release']}")
+        lines += [f"engines.{engine}.{key}" for key in ("version", "image", "digest") if block.get(key) != earlier["engines"][engine].get(key)]
+        classes = {arch["arch"]: {key: arch.get(key) for key in CLASS_KEYS} for arch in earlier["arches"]}
+        lines += [f"arches: {arch['arch']}" for arch in data["arches"] if classes.get(arch["arch"]) != {key: arch.get(key) for key in CLASS_KEYS}]
+        cells = {(cell["plugin"], cell["hgvs"], cell["assembly"]): cell for cell in earlier["cells"]}
+        for cell in data["cells"]:
+            key = (cell["plugin"], cell["hgvs"], cell["assembly"])
+            before = cells.get(key)
+            if before is None:
+                lines.append(f"{key}: no cell of {source['record']}")
+                continue
+            lines += [f"{key}: output_rows" for _ in [0] if cell.get("output_rows") != before.get("output_rows")]
+            lines += [f"{key}: arguments" for _ in [0] if cell.get("arguments", {}).get(engine) != before.get("arguments", {}).get(engine)]
+            lines += [f"{key}: {arch}" for arch in cell["runs"] if cell["runs"][arch][engine] != before["runs"].get(arch, {}).get(engine)]
+    return lines
+
+
+def as_files(*records):
+    """Records as the files of a records directory, each under its release's name, with the first one's digest
+    written into every `carried_from` that names it."""
+    files = {}
+    for data in records:
+        for block in data["engines"].values():
+            if "carried_from" in block and block["carried_from"]["record"] in files:
+                block["carried_from"]["sha256"] = hashlib.sha256(files[block["carried_from"]["record"]]).hexdigest()
+        files[f"plugin-walltime-{data['release']}.json"] = json.dumps(data).encode()
+    return files
+
+
+def test_carried_times_equal_to_the_named_record_s_show_no_difference():
+    data = carrying_record()
+    assert carried_differences(data, as_files(earlier_record(), data)) == []
+    assert carried_differences(record(), {}) == []
+
+
+def test_a_carried_time_class_or_file_that_is_not_the_named_record_s_is_a_difference():
+    earlier = earlier_record()
+    earlier["cells"][2]["runs"]["x86_64"]["ensembl-vep"]["wall_seconds"] = [1.5]
+    earlier["arches"][0]["instance_type"] = "z9.large"
+    del earlier["cells"][3]
+    data = carrying_record()
+    assert carried_differences(data, as_files(earlier, data)) == [
+        "arches: arm64", "('First', False, 'GRCh38'): x86_64", f"('Second', True, 'GRCh38'): no cell of {EARLIER_NAME}",
+    ]
+    assert carried_differences(carrying_record(), {}) == [f"{EARLIER_NAME} is no file of the records directory"]
+    assert carried_differences(carrying_record(), {EARLIER_NAME: json.dumps(earlier_record()).encode()}) == [
+        f"{EARLIER_NAME} is not the bytes carried_from.sha256 names"
+    ]
+
+
+def test_the_committed_record_s_carried_times_are_the_ones_the_record_it_names_states():
+    name, _ = committed_record()
+    files = {path.name: path.read_bytes() for path in sorted((ROOT / render.RECORDS).glob("*.json"))}
+    assert carried_differences(json.loads(files[name]), files) == [], name
