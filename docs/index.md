@@ -7,12 +7,12 @@ It does the work of Ensembl VEP, the Variant Effect Predictor: for each variant 
 <figure class="home-figure">
 <a href="assets/comparison.png">
 
-![Counts are of the 31 plugins vep-rs supports, of Ensembl VEP's 87. Plugins vep-rs does not port are not counted; the README lists them by reason. Five panels comparing vep-rs v1.0.0 and fastVEP v0.6.2 against Ensembl VEP 116.3: raw F1 per dataset, wall time per dataset and architecture, raw F1 per plugin, the plugins each tool reads and the ready-made Ensembl VEP caches that are exact, of those checked. Ensembl VEP's wall times are Ensembl VEP 116.2's figures, carried forward from the earlier reference generation.](assets/comparison.png)
+![Counts are of the 31 plugins vep-rs supports, of Ensembl VEP's 87. Plugins vep-rs does not port are not counted; the plugin results page lists them by reason. Five panels comparing vep-rs v1.0.0 and fastVEP v0.6.2 against Ensembl VEP 116.3: raw F1 per dataset, wall time per dataset and architecture, raw F1 per plugin, the plugins each tool reads and the ready-made Ensembl VEP caches that are exact, of those checked. Ensembl VEP's wall times are Ensembl VEP 116.2's figures, carried forward from the earlier reference generation.](assets/comparison.png)
 
 </a>
 <figcaption>
 
-Counts are of the 31 plugins vep-rs supports, of Ensembl VEP's 87. Plugins vep-rs does not port are not counted; the README lists them by reason. vep-rs v1.0.0 against Ensembl VEP 116.3, with fastVEP v0.6.2 as comparator. Ensembl VEP's wall times are Ensembl VEP 116.2's figures, carried forward from the earlier reference generation.
+Counts are of the 31 plugins vep-rs supports, of Ensembl VEP's 87. Plugins vep-rs does not port are not counted; the plugin results page lists them by reason. vep-rs v1.0.0 against Ensembl VEP 116.3, with fastVEP v0.6.2 as comparator. Ensembl VEP's wall times are Ensembl VEP 116.2's figures, carried forward from the earlier reference generation.
 
 </figcaption>
 </figure>
@@ -54,7 +54,7 @@ target/release/vep \
 - [Quick start](getting-started/quick-start.md): a transcript cache, your own data and plugins.
 - [Coming from Ensembl VEP](getting-started/coming-from-ensembl-vep.md): what stays the same and what changes.
 - [CLI reference](cli-reference.md): every flag, output format and plugin.
-- [Benchmarks](benchmarks/current-release.md): the release's speed and concordance tables.
+- [Benchmarks](benchmarks/current-release.md): the release's results, with the [plugin results](benchmarks/plugins.md), the [method](benchmarks/method.md) and the [provenance of each number](benchmarks/provenance.md).
 - [Intended divergences](intended-divergences.md): where the two engines differ, and why.
 - [What vep-rs does not do](getting-started/what-vep-rs-does-not-do.md): the Ensembl VEP features it lacks.
 

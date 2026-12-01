@@ -408,13 +408,18 @@ Short opening paragraph here.
 """
 
 
-def docs_tree(tmp_path, pages):
+def docs_tree(tmp_path, pages, readme=README, files=None):
+    """A tree without git whose book holds `pages`, with `readme` at its root and each repository path of
+    `files` holding the text given for it; returns the book's source directory."""
     docs = tmp_path / "repo" / "docs"
     docs.mkdir(parents=True)
-    (docs.parent / "README.md").write_text(README, encoding="utf-8")
+    (docs.parent / "README.md").write_text(readme, encoding="utf-8")
     for name, content in pages.items():
         (docs / name).write_text(content, encoding="utf-8")
     (docs / "SUMMARY.md").write_text("# Summary\n\n" + "".join(f"- [{n}]({n})\n" for n in pages), encoding="utf-8")
+    for path, content in (files or {}).items():
+        (docs.parent / path).parent.mkdir(parents=True, exist_ok=True)
+        (docs.parent / path).write_text(content, encoding="utf-8")
     return docs
 
 
@@ -425,6 +430,13 @@ def measure_site(docs, *flags):
         text=True,
         check=False,
     )
+
+
+def prose(words):
+    """Paragraphs of `words` prose words in all, each of at most four sentences of at most 25 words."""
+    lengths = [25] * (words // 25) + [words % 25] * bool(words % 25)
+    sentences = [" ".join(["word"] * (length - 1) + ["word."]) for length in lengths]
+    return "\n\n".join(" ".join(sentences[i : i + 4]) for i in range(0, len(sentences), 4))
 
 
 @pytest.mark.parametrize(("prefix", "span"), [("Install", (4, 12)), ("Notes on", (16, 20))])
@@ -469,20 +481,213 @@ def test_gate_fails_a_tree_with_a_violation_and_lists_it(tmp_path):
     out = measure_site(docs, "--gate")
     assert out.returncode == 1
     assert "- page.md:9 table of 5 columns\n" in out.stdout
-    assert out.stdout.endswith("Gate: FAIL (4 violations on 1 of 2 pages)\n")
+    assert out.stdout.endswith("Gate: FAIL (4 violations on 1 of 3 pages)\n")
 
 
 def test_without_the_gate_flag_a_violation_leaves_the_exit_status_zero(tmp_path):
     docs = docs_tree(tmp_path, {"page.md": PAGE})
     out = measure_site(docs)
     assert out.returncode == 0
-    assert out.stdout.endswith("Gate: FAIL (4 violations on 1 of 1 pages)\n")
+    assert out.stdout.endswith("Gate: FAIL (4 violations on 1 of 2 pages)\n")
+
+
+SECTION_README = f"""# Project
+
+## Results
+
+{LONG_PARAGRAPH}
+
+| A | B | C | D | E |
+| --- | --- | --- | --- | --- |
+| 1 | 2 | 3 | 4 | 5 |
+"""
+# Every violation of a README file that holds the text `PAGE`, up to the blank line that ends the list: its
+# code line of 81 characters is none.
+README_VIOLATIONS = (
+    f'{{0}}:5 paragraph of 125 words: "{LONG_PARAGRAPH[:60]}"\n'
+    f'- {{0}}:7 sentence of 46 words in "{LONG_SENTENCE[:60]}"\n'
+    "- {0}:9 table of 5 columns\n\n"
+)
+# The warning of the page `PAGE` in the last cell of its row: its long paragraph holds 25 sentences.
+PAGE_WARNING = "paragraphs over 5 sentences: L5"
+
+
+def test_readme_text_a_directive_pulls_into_a_page_is_held_to_the_limits_of_that_page(tmp_path):
+    """No exemption covers a line of the README on a page that shows it, nor the page of the release's results."""
+    assert "README.md" not in metrics.EXEMPT
+    assert "docs/benchmarks/current-release.md" not in metrics.EXEMPT
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n\n<!-- readme-section: Results -->\n"}, SECTION_README)
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    assert "| index.md | 126 | 1 | 0 | 1 | 0 | paragraphs over 5 sentences: LREADME.md:5 |\n" in out.stdout
+    assert f'- index.md (README.md:5) paragraph of 125 words: "{LONG_PARAGRAPH[:60]}"\n' in out.stdout
+    assert "- index.md (README.md:7) table of 5 columns\n" in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (4 violations on 2 of 2 pages)\n")
+
+
+def test_every_readme_of_a_tree_without_git_is_a_page_under_its_repository_path(tmp_path):
+    """The walk leaves out the hidden directories and every build directory, at any depth."""
+    left_out = (".cache/README.md", "target/package/README.md", "tools/first/target/doc/README.md")
+    files = {"tools/first/README.md": PAGE, "crates/second/README.md": "# Second\n\nA crate.\n"} | dict.fromkeys(left_out, PAGE)
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n"}, files=files)
+    assert metrics.tree_readmes(str(docs.parent)) == ["README.md", "crates/second/README.md", "tools/first/README.md"]
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    rows = [line for line in out.stdout.splitlines() if line.startswith("| ")][1:]
+    assert rows == [
+        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| index.md | 1 | 0 | 0 | 0 | 0 |  |",
+        "| README.md | 11 | 0 | 0 | 0 | 0 |  |",
+        "| crates/second/README.md | 2 | 0 | 0 | 0 | 0 |  |",
+        f"| tools/first/README.md | 175 | 1 | 1 | 1 | 1 (exempt) | {PAGE_WARNING} |",
+    ]
+    assert "\n- " + README_VIOLATIONS.format("tools/first/README.md") in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (3 violations on 1 of 4 pages)\n")
+
+
+def test_in_a_checkout_the_readme_files_are_the_ones_git_tracks_that_the_tree_holds(tmp_path):
+    names = ("kept", "removed", "untracked")
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n"}, files={f"crates/{name}/README.md": PAGE for name in names})
+    root = docs.parent
+    git(root, "init", "-q")
+    git(root, "add", "README.md", "crates/kept/README.md", "crates/removed/README.md")
+    (root / "crates" / "removed" / "README.md").unlink()
+    assert metrics.tree_readmes(str(root)) == ["README.md", "crates/kept/README.md"]
+
+
+def test_a_readme_named_on_the_command_line_is_measured_under_its_repository_path(tmp_path):
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n", "page.md": PAGE}, files={"crates/first/README.md": PAGE})
+    named = (str(docs / "index.md"), str(docs.parent / "crates" / "first" / "README.md"))
+    out = subprocess.run(
+        [sys.executable, str(HERE / "site_metrics.py"), "--docs", str(docs), "--gate", *named],
+        capture_output=True, text=True, check=False,
+    )
+    assert out.returncode == 1
+    assert f"| index.md | 1 | 0 | 0 | 0 | 0 |  |\n| crates/first/README.md | 175 | 1 | 1 | 1 | 1 (exempt) | {PAGE_WARNING} |\n" in out.stdout
+    assert "\n- " + README_VIOLATIONS.format("crates/first/README.md") in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (3 violations on 1 of 2 pages)\n")
+
+
+def readme_of(words):
+    """A README of `words` words over the whole file, 250 of them the cells of a table and the lines of a
+    code block, within every limit of a page."""
+    frame = "# Project\n\n" + "| cell | cell | cell | cell |\n" * 18 + "\n```text\n" + "code code code code\n" * 21 + "```\n\n"
+    assert len(frame.split()) == 250
+    return frame + prose(words - 250) + "\n"
+
+
+def test_the_top_level_readme_has_a_ceiling_of_words_over_the_whole_file(tmp_path):
+    """The ceiling counts table cells and code, which the page cap leaves out, and binds no other README."""
+    assert metrics.README_WORD_CAP == 2000
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n"}, readme_of(2000), {"crates/first/README.md": readme_of(2001)})
+    report = tmp_path / "report.json"
+    out = measure_site(docs, "--gate", "--json", str(report))
+    assert out.returncode == 0, out.stdout
+    measured = {page["page"]: (page["words"], page["words_total"]) for page in json.loads(report.read_text(encoding="utf-8"))["pages"]}
+    assert measured == {"index.md": (1, 3), "README.md": (1750, 2000), "crates/first/README.md": (1751, 2001)}
+    (docs.parent / "README.md").write_text(readme_of(2001), encoding="utf-8")
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    assert "\n- README.md: 2001 words in the whole file, over 2000\n" in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (1 violations on 1 of 3 pages)\n")
+
+
+# A text whose one excess is the code line of 81 characters on its line 8, under the README section `Results`.
+CODE_README = f"""# Project
+
+## Results
+
+Short opening paragraph here.
+
+```text
+{"x" * 81}
+```
+"""
+
+
+def test_a_code_line_over_80_characters_fails_a_page_of_the_site_and_passes_a_readme_file(tmp_path):
+    """The README files, the top-level one among them, hold the text the page fails on, and their rows count the line."""
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n"}, CODE_README, {"crates/first/README.md": CODE_README})
+    report = tmp_path / "report.json"
+    out = measure_site(docs, "--gate", "--json", str(report))
+    assert out.returncode == 0, out.stdout
+    assert "| README.md | 4 | 0 | 0 | 0 | 1 (exempt) |  |\n| crates/first/README.md | 4 | 0 | 0 | 0 | 1 (exempt) |  |\n" in out.stdout
+    assert out.stdout.endswith("Gate: PASS\n")
+    measured = {page["page"]: page for page in json.loads(report.read_text(encoding="utf-8"))["pages"]}
+    for path in ("README.md", "crates/first/README.md"):
+        assert measured[path]["long_code_lines"] == [{"line": 8, "length": 81, "exempt": False}]
+        assert measured[path]["exempt"] == {"code": metrics.README_CODE_REASON}
+        assert measured[path]["violations"] == []
+    (docs / "index.md").write_text(CODE_README, encoding="utf-8")
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    assert "| index.md | 4 | 0 | 0 | 0 | 1 |  |\n" in out.stdout
+    assert "\n- index.md:8 code line of 81 characters\n\n" in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (1 violations on 1 of 3 pages)\n")
+
+
+def test_a_readme_code_line_a_directive_pulls_into_a_page_fails_that_page_and_not_the_readme_file(tmp_path):
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n\n<!-- readme-section: Results -->\n"}, CODE_README)
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    assert "| index.md | 5 | 0 | 0 | 0 | 1 |  |\n| README.md | 4 | 0 | 0 | 0 | 1 (exempt) |  |\n" in out.stdout
+    assert "\n- index.md (README.md:8) code line of 81 characters\n\n" in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (1 violations on 1 of 2 pages)\n")
+
+
+# The README files `WORD_CAPS` gives a ceiling of their own: four long references.
+README_CAPS = {
+    "crates/vep-cache-builder/README.md": 10000,
+    "tools/vep-golden-corpus/README.md": 14500,
+    "tools/vep-plugin-pairs/README.md": 5000,
+    "tools/vep-sv-compare/README.md": 5000,
+}
+
+
+def test_a_readme_file_is_held_to_the_page_ceiling_unless_the_mapping_gives_it_one_of_its_own(tmp_path):
+    """A README file of the mapping passes at its ceiling and fails one word above it, as any other does at `WORD_CAP`."""
+    assert {path: cap for path, cap in metrics.WORD_CAPS.items() if path.endswith("README.md")} == README_CAPS
+    caps = README_CAPS | {"crates/first/README.md": metrics.WORD_CAP}
+    files = {path: "# Tool\n\n" + prose(cap) + "\n" for path, cap in caps.items()}
+    docs = docs_tree(tmp_path, {"index.md": "# Home\n\nWelcome.\n"}, files=files)
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 0, out.stdout
+    assert "| crates/first/README.md | 4,000 |" in out.stdout and "| tools/vep-golden-corpus/README.md | 14,500 |" in out.stdout
+    for path, cap in caps.items():
+        (docs.parent / path).write_text("# Tool\n\n" + prose(cap + 1) + "\n", encoding="utf-8")
+    out = measure_site(docs, "--gate")
+    assert out.returncode == 1
+    for path, cap in caps.items():
+        assert f"\n- {path}: {cap + 1} prose words, over {cap}\n" in out.stdout
+    assert out.stdout.endswith("Gate: FAIL (5 violations on 5 of 7 pages)\n")
+
+
+def test_each_ceiling_of_the_committed_mapping_names_a_file_of_the_tree_that_is_within_it():
+    """A path of the mapping is a page of the book or a README file of the tree, measured as the gate measures it."""
+    pages = ["docs/" + page for page in metrics.summary_pages(str(ROOT / "docs" / "SUMMARY.md"))]
+    readmes = metrics.tree_readmes(str(ROOT))
+    for path, cap in metrics.WORD_CAPS.items():
+        assert path in pages or path in readmes, f"{path} is no page of the book and no README file of the tree"
+        if path in readmes:
+            source, lines, origins = metrics.load_file(str(ROOT), path)
+        else:
+            source, lines, origins = metrics.load_page(str(ROOT / "docs"), path.removeprefix("docs/"))
+        words = metrics.report_page(path, source, lines, origins, {}, path)["words"]
+        assert words <= cap, f"{path} holds {words} prose words, over its ceiling of {cap}"
+
+
+def test_the_committed_tree_passes_the_gate():
+    """Every page of the book and every README file git tracks is within the limits it is held to."""
+    out = measure_site(ROOT / "docs", "--gate")
+    violations = [line for line in out.stdout.splitlines() if line.startswith("- ")]
+    assert (out.returncode, violations) == (0, []), out.stderr
+    assert out.stdout.endswith("Gate: PASS\n")
 
 
 def test_the_index_of_intended_divergences_has_a_ceiling_of_its_own(tmp_path):
-    """Every page is held to `WORD_CAP` prose words but the index of intended divergences, whose ceiling `WORD_CAPS` gives."""
+    """Every page of the book is held to `WORD_CAP` prose words but the index of intended divergences, whose ceiling `WORD_CAPS` gives."""
     assert metrics.WORD_CAP == 4000
-    assert metrics.WORD_CAPS == {"docs/intended-divergences.md": 4500}
+    assert {path: cap for path, cap in metrics.WORD_CAPS.items() if path.startswith("docs/")} == {"docs/intended-divergences.md": 4500}
 
     def page(words):
         """A page of `words` prose words: paragraphs of four 25-word sentences, then the rest as one sentence."""
@@ -1719,17 +1924,20 @@ def home_plugins(read, release=RELEASE):
 
 
 def home_values(tools=(RELEASED_TOOL, COMPARATOR_TOOL, REFERENCE_TOOL), notes=(HOME_NOTE,), panels="abcd", image=HOME_IMAGE,
-                panel_notes=None):
+                drawn=None):
     """The values file of a release figure under every key the figure script writes: its tools as (id, name,
     version) and, for a tool whose wall time stands at another version, that version as a fourth item, its
-    notes, its panel ids and, for each panel id of `panel_notes`, that panel's note, beside the caption and the
-    alternative text of the README, which the page does not copy."""
-    panel_notes = panel_notes or {}
+    notes, its panel ids and, for each panel id of `drawn`, the note drawn under that panel, beside the texts
+    of the README and of the results page, which the page does not copy: the alternative text, the short
+    caption, the caption and a note for each panel."""
+    drawn = drawn or {}
     return {
         "image": image,
         "canvas": {"width_px": 100, "height_px": 125},
         "alt_text": "The alternative text the README shows.",
-        "caption": "The caption the README shows.",
+        "caption_short": "The caption the README shows.",
+        "caption": "The caption with a part for each panel.",
+        "panel_notes": [f"({panel}) The note the results page shows." for panel in panels],
         "notes": list(notes),
         "sources": [],
         "tools": [
@@ -1738,7 +1946,7 @@ def home_values(tools=(RELEASED_TOOL, COMPARATOR_TOOL, REFERENCE_TOOL), notes=(H
         ],
         "records": [],
         "panels": [
-            {"id": panel, "title": f"Panel {panel}", "groups": []} | ({"note": panel_notes[panel]} if panel in panel_notes else {})
+            {"id": panel, "title": f"Panel {panel}", "groups": []} | ({"note": drawn[panel]} if panel in drawn else {})
             for panel in panels
         ],
     }
@@ -1857,6 +2065,16 @@ def test_the_committed_home_page_states_the_figures_of_the_readme_rows():
     assert stated == rows
 
 
+def test_the_committed_home_page_links_every_results_page_of_the_book_in_one_line():
+    page = (ROOT / "docs" / "index.md").read_text(encoding="utf-8")
+    lines = [line for line in page.splitlines() if line.startswith("- [Benchmarks](")]
+    assert len(lines) == 1
+    linked = re.findall(r"\]\((benchmarks/[^()#\s]+\.md)\)", lines[0])
+    assert linked[0] == "benchmarks/current-release.md"
+    chapters = metrics.summary_pages(str(ROOT / "docs" / "SUMMARY.md"))
+    assert sorted(linked) == sorted(chapter for chapter in chapters if chapter.startswith("benchmarks/"))
+
+
 def test_check_passes_on_the_page_the_script_wrote_and_writes_nothing(capsys, tmp_path):
     repo = home_tree(tmp_path, plugins=17, values=home_values())
     home.main(["--repo", str(repo)])
@@ -1960,7 +2178,7 @@ def test_the_reference_release_is_the_image_tag_without_its_prefix(tmp_path):
             "First. Second. vep-rs v1.2.3 against Ensembl VEP 100.1, with fastVEP v9.8.7 as comparator.",
         ),
         (
-            {"panel_notes": {"d": "Under the last panel.", "b": "Under the second panel."}},
+            {"drawn": {"d": "Under the last panel.", "b": "Under the second panel."}},
             (
                 f"{HOME_NOTE} Under the second panel. Under the last panel. Four panels comparing vep-rs v1.2.3 and "
                 f"fastVEP v9.8.7 against Ensembl VEP 100.1: {FOUR_PANELS}."
@@ -2011,7 +2229,7 @@ def test_the_figure_block_is_composed_from_the_values_file(tmp_path, values, alt
 
 def test_the_page_is_built_from_the_values_file_the_figure_script_writes(tmp_path):
     repo, document = figure_tree(tmp_path)
-    made_up = home_values(panel_notes={"d": "A note."})
+    made_up = home_values(drawn={"d": "A note."})
     assert set(made_up) == set(document)
     assert [set(tool) for tool in made_up["tools"]] == [set(tool) for tool in document["tools"]]
     assert [set(panel) for panel in made_up["panels"]] == [set(panel) for panel in document["panels"]]
@@ -2020,12 +2238,16 @@ def test_the_page_is_built_from_the_values_file_the_figure_script_writes(tmp_pat
     lead = f"{released} against {reference}, with {comparator} as comparator."
     alt = f"{note} Four panels comparing {released} and {comparator} against {reference}: {FOUR_PANELS}."
     assert home_page(repo).split("\n\n")[3:9] == [*figure_paragraphs(alt, f"{note} {lead}"), "## Why vep-rs"]
-    # The page's own sentences on the figure open the sentences the figure script writes for the README.
+    # The page's own sentences on the figure are the two the figure script writes for the README, and each
+    # clause of the page opens its panel's part of the caption and its panel's note.
     assert document["notes"] == []
+    assert document["caption_short"] == lead
     assert document["caption"].startswith(f"**{lead}** ")
-    assert document["alt_text"].startswith(f"Four panels comparing {released} and {comparator} against {reference}. ")
-    for panel_id, clause in zip("abcd", (PANEL_A, PANEL_B, PANEL_C, PANEL_D)):
-        assert f" ({panel_id}) {clause[0].upper()}{clause[1:]}" in document["caption"]
+    assert document["alt_text"] == f"Four panels comparing {released} and {comparator} against {reference}: {FOUR_PANELS}."
+    for panel_id, clause, panel_note in zip("abcd", (PANEL_A, PANEL_B, PANEL_C, PANEL_D), document["panel_notes"], strict=True):
+        opening = f"({panel_id}) {clause[0].upper()}{clause[1:]}"
+        assert f" {opening}" in document["caption"]
+        assert panel_note.startswith(opening)
 
 
 def test_the_page_counts_five_panels_from_a_values_file_whose_release_record_holds_the_caches_checked(tmp_path):
@@ -2036,11 +2258,15 @@ def test_the_page_counts_five_panels_from_a_values_file_whose_release_record_hol
     lead = f"{released} against {reference}, with {comparator} as comparator."
     alt = f"{note} Five panels comparing {released} and {comparator} against {reference}: {FIVE_PANELS}."
     assert home_page(repo).split("\n\n")[3:9] == [*figure_paragraphs(alt, f"{note} {lead}"), "## Why vep-rs"]
-    # Each clause of the page opens its panel's part of the caption the figure script writes, the fifth too,
-    # and the page's clause for the fifth panel names no tool.
-    assert document["alt_text"].startswith(f"Five panels comparing {released} and {comparator} against {reference}. ")
-    for panel_id, clause in zip("abcde", (PANEL_A, PANEL_B, PANEL_C, PANEL_D, PANEL_E)):
-        assert f" ({panel_id}) {clause[0].upper()}{clause[1:]}" in document["caption"]
+    # Each clause of the page opens its panel's part of the caption the figure script writes and its panel's
+    # note, the fifth too, and the page's clause for the fifth panel names no tool. The alternative text of
+    # the README opens as the page's does and words the fifth panel in fewer words.
+    first_four = f"Five panels comparing {released} and {comparator} against {reference}: {PANEL_A}, {PANEL_B}, {PANEL_C}, {PANEL_D} and "
+    assert document["alt_text"].startswith(first_four)
+    for panel_id, clause, panel_note in zip("abcde", (PANEL_A, PANEL_B, PANEL_C, PANEL_D, PANEL_E), document["panel_notes"], strict=True):
+        opening = f"({panel_id}) {clause[0].upper()}{clause[1:]}"
+        assert f" {opening}" in document["caption"]
+        assert panel_note.startswith(opening)
     assert PANEL_E == figure.GENOMES_CLAUSE and not any(tool["name"] in PANEL_E for tool in document["tools"] if tool["id"] != "ensembl-vep")
 
 
@@ -2055,9 +2281,10 @@ def test_the_page_names_the_version_the_references_wall_time_stands_at_in_the_fi
     alt = f"{note} Four panels comparing {released} and {comparator} against {reference}: {FOUR_PANELS}. {timed}"
     assert home_page(repo).split("\n\n")[3:9] == [*figure_paragraphs(alt, f"{note} {lead}"), "## Why vep-rs"]
     # The page's sentence is the first of the two the figure script writes after the wall-time panel's part of
-    # its caption and of its alternative text, and the page's lead names the version of the second.
-    for text in (document["caption"], document["alt_text"]):
-        assert text.count(f". {timed} The concordance panels compare against {reference}'s output. (c) ") == 1
+    # its caption and at the end of that panel's note, and the page's lead names the version of the second.
+    both = f". {timed} The concordance panels compare against {reference}'s output."
+    assert document["caption"].count(f"{both} (c) ") == 1
+    assert document["panel_notes"][1].endswith(both)
     _, parts, places, _ = home_build(repo)
     assert parts["timed-apart"] is True
     assert places["reference-timed"][:3] == (f"Ensembl VEP {stated}", HOME_VALUES, "tools, by the role of each id in comparators.tsv: wall_time_version")
@@ -2222,7 +2449,7 @@ def test_the_plugins_clause_states_the_plugins_the_released_tool_reads(tmp_path)
 def test_a_tree_without_a_plugin_record_of_the_release_has_no_plugins_clause(tmp_path):
     without = home_page(home_tree(tmp_path / "without"))
     assert home_reasons(without)[1].endswith(", on four whole-genome datasets.")
-    assert "plugins.md" not in without
+    assert "](plugins.md" not in without
     other = home_tree(tmp_path / "other", records={"first-plugins-v1.2.2.json": home_plugins(9, release="v1.2.2")})
     assert home_page(other) == without
 
@@ -2322,7 +2549,7 @@ def test_a_note_that_is_not_one_line_is_refused(tmp_path):
 
 @pytest.mark.parametrize("note", ["Two\nlines.", 7], ids=["two-lines", "a-number"])
 def test_a_panel_note_that_is_not_one_line_is_refused(tmp_path, note):
-    repo = home_tree(tmp_path, values=home_values(panel_notes={"c": note}))
+    repo = home_tree(tmp_path, values=home_values(drawn={"c": note}))
     with pytest.raises(SystemExit) as excinfo:
         home_page(repo)
     assert excinfo.value.code == f"ERROR: [render_home_page] {HOME_VALUES} panels[2] note is not a line"

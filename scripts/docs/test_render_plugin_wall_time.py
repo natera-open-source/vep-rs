@@ -1,14 +1,18 @@
-"""Tests for `render_plugin_wall_time.py`: on trees the tests write, the section it gives a fabricated record
-and each input it refuses; on this tree, the committed Benchmarks page against its record and the record
-against the release record and the plugin support table."""
+"""Tests for `render_plugin_wall_time.py`: on trees the tests write, the section it gives a fabricated record,
+the section's shape and its ratios, and each input it refuses; on this tree, the committed plugin results
+page against its record and the website's limits, and the record against the release record and the plugin
+support table."""
 
 from __future__ import annotations
 
 import copy
 import json
 import re
+import statistics
+import subprocess
 import sys
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -20,8 +24,9 @@ import render_plugin_wall_time as render
 
 VERSION = "1.2.3"
 RECORD_NAME = f"2001-01-01-plugin-walltime-v{VERSION}.json"
-BEFORE = "# Benchmarks\n\nA paragraph the script leaves alone.\n\n"
+BEFORE = "# Plugin results\n\nA paragraph the script leaves alone.\n\n"
 AFTER = "\nA closing line the script leaves alone.\n"
+HEADER = ["Plugin", "vep-rs (s)", "Ensembl VEP 999.1 (s)", "Times faster"]
 
 
 def runs(ensembl, vep_rs):
@@ -71,30 +76,83 @@ def tree(tmp_path, records=None, page=None):
     return path
 
 
+def between_the_markers(page):
+    """The lines of a page between its two marker lines."""
+    lines = page.split("\n")
+    return lines[lines.index(render.BEGIN) + 1 : lines.index(render.END)]
+
+
+def tables(lines):
+    """A section's tables as (architecture heading, assembly line) -> the table's rows, header and rule first,
+    each row as its cells."""
+    found, heading, assembly = {}, None, None
+    for line in lines:
+        if line.startswith("### "):
+            heading = line[4:]
+        elif re.fullmatch(r"\*\*[^*]+\*\*", line):
+            assembly = line.strip("*")
+        elif line.startswith("| "):
+            found.setdefault((heading, assembly), []).append([cell.strip() for cell in line.strip("|").split(" | ")])
+    return found
+
+
+def website_check(tmp_path, lines):
+    """The website's legibility check on a page that holds the lines and nothing else, as (exit status, output)."""
+    docs = tmp_path / "measured"
+    docs.mkdir()
+    (docs / "section.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(HERE / "site_metrics.py"), "--docs", str(docs), "--gate", str(docs / "section.md")],
+        capture_output=True, text=True, check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
 SECTION = f"""
 ## Wall time with each plugin
 
 Seconds for one annotation run of the genome-wide ClinVar dataset of each assembly: 1,234,567 variants on GRCh38. \
-A plugin's row is the run of the first row, `No plugin`, with that one plugin added. \
-Second, which reads `--hgvs`, is added to the run under `--hgvs`. \
-The 2 plugins timed are verified on real data, and the [Plugins](#plugins) tables score them on ClinVar: \
-a plugin whose data cannot be redistributed is not timed, and neither is TranscriptAnnotator, which reads a table of the user's own.
+The engines timed are vep-rs v{VERSION} and Ensembl VEP 999.1. \
+`Times faster` is Ensembl VEP's figure divided by vep-rs's, computed before either is rounded.
 
-| Plugin | Assembly | Ensembl VEP 999.1, ARM (s) | vep-rs v{VERSION}, ARM (s) | Ensembl VEP 999.1, x86 (s) | vep-rs v{VERSION}, x86 (s) |
-| --- | --- | --- | --- | --- | --- |
-| No plugin | GRCh38 | 1,000.01 | 2.00 | 1,001.01 | 3.00 |
-| No plugin, `--hgvs` | GRCh38 | 2,000.00 | 5.00 | 2,001.00 | 6.00 |
-| First | GRCh38 | 12,345.68 | 2.68 | 12,346.68 | 3.68 |
-| Second | GRCh38 | 3,000.00 | 7.00 | 3,001.00 | 8.00 |
+- A plugin's row is the run of the first row, `No plugin`, with that one plugin added.
+- Second, which reads `--hgvs`, is added to the run under `--hgvs`.
+- The 2 plugins timed are verified on real data, and the [Agreement by plugin](#agreement-by-plugin) tables score them on ClinVar.
+- A plugin whose data cannot be redistributed is not timed, and neither is TranscriptAnnotator, which reads a table of the user's own.
 
-**Method.** For a row and architecture both engines ran on one machine, `a1.large` (ARM Graviton9) or `b1.large` (x86 Intel), \
-8 vCPU with local NVMe, each with `--fork 4` and `--buffer_size 500`; the timed span is the engine's process alone. \
-Ensembl VEP's figure is one timed run. \
-vep-rs's is the median of 5 timed runs on the rows without a plugin, and one timed run on every other row, after one discarded full run.
+### ARM (a1.large)
 
-Ensembl VEP ran with `--stats_text`, as its concordance reference runs do, where the ClinVar rows of \
-[Whole-genome wall time](#whole-genome-wall-time) time it with `--no_stats`. A note the record carries. \
-Every timed run is in [`docs/concordance-provenance/{RECORD_NAME}`](../concordance-provenance/{RECORD_NAME}).
+**GRCh38**
+
+| Plugin | vep-rs (s) | Ensembl VEP 999.1 (s) | Times faster |
+| --- | --- | --- | --- |
+| No plugin | 2.00 | 1,000.01 | 499x |
+| No plugin, `--hgvs` | 5.00 | 2,000.00 | 400x |
+| First | 2.68 | 12,345.68 | 4,615x |
+| Second | 7.00 | 3,000.00 | 429x |
+
+### x86 (b1.large)
+
+**GRCh38**
+
+| Plugin | vep-rs (s) | Ensembl VEP 999.1 (s) | Times faster |
+| --- | --- | --- | --- |
+| No plugin | 3.00 | 1,001.01 | 333x |
+| No plugin, `--hgvs` | 6.00 | 2,001.00 | 334x |
+| First | 3.68 | 12,346.68 | 3,360x |
+| Second | 8.00 | 3,001.00 | 375x |
+
+**Method**
+
+- For a row and architecture both engines ran on one machine: `a1.large` (ARM Graviton9) or `b1.large` (x86 Intel), 8 vCPU with local NVMe.
+- Each engine ran with `--fork 4` and `--buffer_size 500`.
+- The timed span is the engine's process alone.
+- vep-rs's figure is the median of 5 timed runs on the rows without a plugin, and one timed run on every other row, after one discarded full run.
+- Ensembl VEP's figure is one timed run.
+- Ensembl VEP ran with `--stats_text`, as its concordance reference runs do, where the ClinVar rows of the release's \
+[Wall time](current-release.md#wall-time) tables time it with `--no_stats`.
+- A note the record carries.
+- Every timed run is in [`docs/concordance-provenance/{RECORD_NAME}`](../concordance-provenance/{RECORD_NAME}).
 
 """
 
@@ -134,8 +192,91 @@ def test_a_figure_is_the_median_of_its_runs_rounded_half_up_from_the_decimal_tex
         engine["discarded_full_runs"] = 0
     tree(tmp_path, {RECORD_NAME: data})
     page, _ = render.build(tmp_path)
-    assert "| No plugin | GRCh38 | 0.01 | 1.01 | 1.01 | 2.01 |\n" in page
-    assert "Ensembl VEP's figure is the median of 2 timed runs. vep-rs's is the median of 3 timed runs.\n" in page
+    found = tables(between_the_markers(page))
+    assert found[("ARM (a1.large)", "GRCh38")][2] == ["No plugin", "1.01", "0.01", "0.0x"]
+    assert found[("x86 (b1.large)", "GRCh38")][2] == ["No plugin", "2.01", "1.01", "0.5x"]
+    assert "- vep-rs's figure is the median of 3 timed runs.\n- Ensembl VEP's figure is the median of 2 timed runs.\n" in page
+
+
+def test_the_page_is_the_plugin_results_page_and_a_tree_without_it_is_refused(tmp_path):
+    """The markers of another page of the folder are not read."""
+    path = tree(tmp_path)
+    assert render.PAGE == "docs/benchmarks/plugins.md"
+    path.rename(path.with_name("current-release.md"))
+    with pytest.raises(SystemExit) as excinfo:
+        render.build(tmp_path)
+    assert excinfo.value.code == "ERROR: [render_plugin_wall_time] no docs/benchmarks/plugins.md"
+
+
+def two_assemblies():
+    """The record with a second assembly, listed first, that times the first plugin and not the second."""
+    data = record()
+    data["datasets"]["GRCh37"] = {"label": "ClinVar", "variants": 7654321}
+    bare, under_hgvs, first, second = data["cells"]
+    data["cells"] = [{**bare, "assembly": "GRCh37"}, bare, {**under_hgvs, "assembly": "GRCh37"}, under_hgvs,
+                     {**first, "assembly": "GRCh37"}, first, second]
+    return data
+
+
+def test_each_architecture_has_a_heading_and_one_table_of_four_columns_per_assembly(tmp_path):
+    tree(tmp_path, {RECORD_NAME: two_assemblies()})
+    page, _ = render.build(tmp_path)
+    section = between_the_markers(page)
+    assert [line for line in section if line.startswith("#") or re.fullmatch(r"\*\*[^*]+\*\*", line)] == [
+        "## Wall time with each plugin", "### ARM (a1.large)", "**GRCh37**", "**GRCh38**",
+        "### x86 (b1.large)", "**GRCh37**", "**GRCh38**", "**Method**",
+    ]
+    found = tables(section)
+    assert list(found) == [(heading, assembly) for heading in ("ARM (a1.large)", "x86 (b1.large)") for assembly in ("GRCh37", "GRCh38")]
+    for (_, assembly), rows in found.items():
+        assert rows[:2] == [HEADER, ["---"] * 4]
+        assert {len(row) for row in rows} == {4}
+        assert [row[0] for row in rows[2:]] == ["No plugin", "No plugin, `--hgvs`", "First"] + (["Second"] if assembly == "GRCh38" else [])
+    # A table's header row stands one blank line below the bold line that names its assembly.
+    headers = [n for n, line in enumerate(section) if line.startswith("| Plugin ")]
+    assert len(headers) == 4
+    assert all(section[n - 3 : n] == ["", f"**{assembly}**", ""] for n, (_, assembly) in zip(headers, found))
+    assert "7,654,321 variants on GRCh37 and 1,234,567 variants on GRCh38." in page
+
+
+@pytest.mark.parametrize(
+    ("slower", "faster", "text"),
+    [
+        ("880", "2", "440x"),
+        ("100", "1", "100x"),
+        ("201", "2", "101x"),
+        ("2469", "2", "1,235x"),
+        ("1999", "20", "100x"),
+        ("9994", "100", "99.9x"),
+        ("43", "5", "8.6x"),
+        ("173", "20", "8.7x"),
+        ("3", "1", "3.0x"),
+        ("1", "2", "0.5x"),
+        ("1", "3", "0.3x"),
+    ],
+    ids=["a-whole-number-from-100-up", "100", "a-half-rounds-up-to-a-whole-number", "a-thousands-separator",
+         "one-decimal-that-rounds-to-100", "just-under-100", "one-decimal-below-100", "a-half-rounds-up-to-one-decimal",
+         "a-whole-ratio-below-100-keeps-its-decimal", "under-one", "a-ratio-that-does-not-end"],
+)
+def test_times_faster_is_a_whole_number_from_100_up_and_one_decimal_below_each_rounded_half_up(slower, faster, text):
+    assert render.times_faster(Decimal(slower), Decimal(faster)) == text
+
+
+def test_times_faster_divides_the_unrounded_medians_where_the_printed_figures_give_another_ratio(tmp_path):
+    """The ARM row's printed figures divide to 100, and the medians they round from to 95.4."""
+    data = record()
+    data["cells"] = [{"plugin": None, "hgvs": False, "assembly": "GRCh38", "runs": runs([10.004], [0.1049])}]
+    tree(tmp_path, {RECORD_NAME: data})
+    page, _ = render.build(tmp_path)
+    assert tables(between_the_markers(page))[("ARM (a1.large)", "GRCh38")][2] == ["No plugin", "0.10", "10.00", "95.4x"]
+    assert render.times_faster(Decimal("10.00"), Decimal("0.10")) == "100x"
+
+
+def test_the_section_of_the_fabricated_record_passes_the_website_s_limits(tmp_path):
+    tree(tmp_path, {RECORD_NAME: two_assemblies()})
+    page, _ = render.build(tmp_path)
+    status, output = website_check(tmp_path, between_the_markers(page))
+    assert status == 0 and "Gate: PASS" in output, output
 
 
 def test_the_newest_record_up_to_the_release_is_the_one_shown(tmp_path):
@@ -146,8 +287,8 @@ def test_the_newest_record_up_to_the_release_is_the_one_shown(tmp_path):
     tree(tmp_path, {"a.json": later, "b.json": older, "c.json": newer})
     page, version = render.build(tmp_path)
     assert version == "1.2.0"
-    assert "| Plugin | Assembly | Ensembl VEP 999.1, ARM (s) | vep-rs v1.2.0, ARM (s) |" in page
-    assert "Every timed run is in [`docs/concordance-provenance/c.json`](../concordance-provenance/c.json)." in page
+    assert "The engines timed are vep-rs v1.2.0 and Ensembl VEP 999.1." in page
+    assert "- Every timed run is in [`docs/concordance-provenance/c.json`](../concordance-provenance/c.json).\n" in page
     with pytest.raises(SystemExit) as excinfo:
         render.main(["--repo", str(tmp_path), "--check"])
     assert excinfo.value.code == (
@@ -171,7 +312,7 @@ def test_a_record_without_the_statistics_flag_or_a_note_states_neither(tmp_path)
     data["engines"]["ensembl-vep"]["arguments"] = "vep --buffer_size 500 --fork 4 --no_stats"
     tree(tmp_path, {RECORD_NAME: data})
     page, _ = render.build(tmp_path)
-    assert f"\n\nEvery timed run is in [`docs/concordance-provenance/{RECORD_NAME}`]" in page
+    assert f"- Ensembl VEP's figure is one timed run.\n- Every timed run is in [`docs/concordance-provenance/{RECORD_NAME}`]" in page
     assert "--stats_text" not in page
 
 
@@ -220,6 +361,7 @@ def an_architecture_without_a_label(data):
         (no_run_on_an_architecture, f"{RECORD_NAME}: the cell of First on GRCh38, x86_64 has no `vep-rs`"),
         (set_runs(2, "vep-rs", []), f"{RECORD_NAME}: the cell of First on GRCh38, arm64, vep-rs: `wall_seconds` is not a list of numbers"),
         (set_runs(2, "vep-rs", ["2.5"]), f"{RECORD_NAME}: the cell of First on GRCh38, arm64, vep-rs: `wall_seconds` is not a list of numbers"),
+        (set_runs(2, "vep-rs", [0.0]), f"{RECORD_NAME}: the cell of First on GRCh38, arm64, vep-rs: `wall_seconds` holds a run of zero seconds or fewer"),
         (other_fork, f"{RECORD_NAME}: the engines do not share one `--fork`"),
         (counts_differ_by_architecture, f"{RECORD_NAME}: vep-rs has different run counts on the architectures of First"),
         (set_runs(2, "vep-rs", [1.0, 2.0, 3.0]), f"{RECORD_NAME}: vep-rs's run counts [1, 3, 5] are not one count, or one count beside single runs"),
@@ -227,7 +369,7 @@ def an_architecture_without_a_label(data):
         (no_dataset_of_the_assembly, f"{RECORD_NAME}, `datasets` has no `GRCh38`"),
         (an_architecture_without_a_label, f"{RECORD_NAME}: no label for the architecture riscv64"),
     ],
-    ids=["no-cells", "no-arches", "no-run-of-an-engine", "no-timed-run", "a-run-that-is-text", "another-fork", "counts-by-architecture",
+    ids=["no-cells", "no-arches", "no-run-of-an-engine", "no-timed-run", "a-run-that-is-text", "a-run-of-zero-seconds", "another-fork", "counts-by-architecture",
          "three-run-counts", "a-bare-row-with-one-run", "no-dataset-of-the-assembly", "an-architecture-without-a-label"],
 )
 def test_a_record_the_section_cannot_be_written_from_is_refused(tmp_path, change, message):
@@ -290,21 +432,144 @@ def committed_record():
     return found
 
 
-def test_the_committed_benchmarks_page_is_the_page_its_record_gives():
+def test_the_committed_plugin_results_page_is_the_page_its_record_gives():
     page, _ = render.build(ROOT)
     assert (ROOT / render.PAGE).read_text(encoding="utf-8") == page
 
 
+def test_the_committed_section_passes_the_website_s_limits(tmp_path):
+    section = between_the_markers((ROOT / render.PAGE).read_text(encoding="utf-8"))
+    status, output = website_check(tmp_path, section)
+    assert status == 0 and "Gate: PASS" in output, output
+
+
+def half_up(value: Fraction, places: int) -> int:
+    """`value` in units of ten to the minus `places`, rounded half up in whole-number arithmetic."""
+    return (value * 10**places * 2 + 1) // 2
+
+
+def seconds_text(value: Fraction) -> str:
+    hundredths = half_up(value, 2)
+    return f"{hundredths // 100:,}.{hundredths % 100:02d}"
+
+
+def ratio_text(slower: Fraction, faster: Fraction) -> str:
+    tenths = half_up(slower / faster, 1)
+    return f"{tenths // 10}.{tenths % 10}x" if tenths < 1000 else f"{half_up(slower / faster, 0):,}x"
+
+
+def test_the_committed_section_prints_each_figure_and_ratio_the_record_s_unrounded_medians_give():
+    """Every row of the committed tables, worked again in whole-number arithmetic. A row whose printed figures
+    divide to another ratio than its medians shows the medians' ratio."""
+    name, data = committed_record()
+    found = tables(between_the_markers((ROOT / render.PAGE).read_text(encoding="utf-8")))
+    header = ["Plugin", "vep-rs (s)", f"Ensembl VEP {data['engines']['ensembl-vep']['version']} (s)", "Times faster"]
+    assemblies = list(dict.fromkeys(cell["assembly"] for cell in data["cells"]))
+    headings = [f"{render.ARCH_LABELS[arch['arch']]} ({arch['instance_type']})" for arch in data["arches"]]
+    assert list(found) == [(heading, assembly) for heading in headings for assembly in assemblies]
+    for arch, heading in zip(data["arches"], headings):
+        for assembly in assemblies:
+            rows = found[(heading, assembly)]
+            cells = [cell for cell in data["cells"] if cell["assembly"] == assembly]
+            assert rows[:2] == [header, ["---"] * 4] and len(rows) == 2 + len(cells), (heading, assembly)
+            for row, cell in zip(rows[2:], cells):
+                vep_rs, ensembl = (Fraction(statistics.median(render.cell_runs(cell, arch["arch"], engine, name)))
+                                   for engine in ("vep-rs", "ensembl-vep"))
+                assert row == [render.row_label(cell), seconds_text(vep_rs), seconds_text(ensembl), ratio_text(ensembl, vep_rs)], (heading, assembly)
+
+
 def measured_sha256(release, arch):
     """The sha256 of the binary a release record measured on `arch`. A record measured at a commit other than
-    its `source_commit` states it under `binary_proof`; a record measured at `source_commit` holds no such
-    entry, and states the digest of the binary the plugin gate ran, which it marks as the measured build."""
+    its `source_commit` states it under `binary_proof`: where the proof holds `builds`, as the digest of the
+    build that `measured_builds` names for the architecture, whose binary the proof must call `measured`, and
+    otherwise under the architecture's `measured`. A record measured at `source_commit` holds no such entry,
+    and states the digest of the binary the plugin gate ran, which it marks as the measured build."""
     proof = release["binary_proof"]
     if proof.get("measured_commit_is_the_pushed_commit"):
         gate = release["plugin_concordance"]["binaries"][arch]
         assert gate["equal_to_measured"]["release"], arch
         return gate["sha256"]
+    if "builds" in proof:
+        name = release["measured_builds"][arch]["build_name"]
+        ours = proof["builds"][arch][name]["ours"]
+        assert ours["standing"] == "measured", (arch, name)
+        return ours["sha256"]
     return proof[arch]["measured"]["sha256"]
+
+
+ARCHES = ("arm64", "x86_64")
+
+
+def proof_by_build(standing="measured"):
+    """The parts of a made-up release record whose `binary_proof` holds `builds`: two builds an architecture,
+    the one that `measured_builds` names holding a binary of the `standing` given, the other a `built` one."""
+    def build(digit, target, standing):
+        digests = {"md5": digit * 32, "sha256": digit * 64}
+        return {"target_cpu": target, "recipe": f"a made-up recipe for {target}", "training_profile_sha256": None,
+                "ours": {"standing": standing, **digests}, "rebuilt": dict(digests), "equal": True}
+
+    return {
+        "measured_builds": {"arm64": {"build_name": "second", "target_cpu": "made-up-arm-target"},
+                            "x86_64": {"build_name": "first", "target_cpu": "made-up-x86-target"}},
+        "binary_proof": {"builds": {
+            "arm64": {"first": build("1", "made-up-plain-target", "built"), "second": build("2", "made-up-arm-target", standing)},
+            "x86_64": {"first": build("3", "made-up-x86-target", standing), "second": build("4", "made-up-plain-target", "built")},
+        }},
+    }
+
+
+def test_the_measured_digest_of_a_proof_by_architecture_is_its_measured_entry():
+    release = {"binary_proof": {"recipe": "a made-up recipe"} | {
+        arch: {"equal": True, "measured": {"md5": digit * 32, "sha256": digit * 64}, "rebuilt": {"md5": digit * 32, "sha256": digit * 64}}
+        for arch, digit in zip(ARCHES, "56")
+    }}
+    assert [measured_sha256(release, arch) for arch in ARCHES] == ["5" * 64, "6" * 64]
+
+
+def test_the_measured_digest_of_a_record_measured_at_its_source_commit_is_the_plugin_gates_binary():
+    release = {
+        "binary_proof": {"measured_commit_is_the_pushed_commit": True},
+        "plugin_concordance": {"binaries": {arch: {"equal_to_measured": {"release": True}, "md5": digit * 32, "sha256": digit * 64}
+                                            for arch, digit in zip(ARCHES, "78")}},
+    }
+    assert [measured_sha256(release, arch) for arch in ARCHES] == ["7" * 64, "8" * 64]
+    # A gate binary the record does not mark as equal to the measured one gives no digest.
+    release["plugin_concordance"]["binaries"]["x86_64"]["equal_to_measured"]["release"] = False
+    assert measured_sha256(release, "arm64") == "7" * 64
+    with pytest.raises(AssertionError):
+        measured_sha256(release, "x86_64")
+
+
+def test_the_measured_digest_of_a_proof_by_build_is_that_of_the_build_measured_builds_names():
+    release = proof_by_build()
+    assert [measured_sha256(release, arch) for arch in ARCHES] == ["2" * 64, "3" * 64]
+    # The name decides which build is read: the architecture's other build, where `measured_builds` names it and
+    # the proof calls its binary `measured`, gives its own digest.
+    release["measured_builds"]["arm64"]["build_name"] = "first"
+    release["binary_proof"]["builds"]["arm64"]["first"]["ours"]["standing"] = "measured"
+    assert measured_sha256(release, "arm64") == "1" * 64
+    # A name the proof holds no build under, and a record without `measured_builds`, give no digest.
+    release["measured_builds"]["arm64"]["build_name"] = "third"
+    with pytest.raises(KeyError):
+        measured_sha256(release, "arm64")
+    del release["measured_builds"]
+    with pytest.raises(KeyError):
+        measured_sha256(release, "x86_64")
+
+
+def test_a_measured_build_whose_binary_the_proof_calls_built_gives_no_digest():
+    release = proof_by_build(standing="built")
+    for arch in ARCHES:
+        with pytest.raises(AssertionError):
+            measured_sha256(release, arch)
+    # Nor does the other build of an architecture, whose binary the proof calls `built`, where `measured_builds`
+    # names it.
+    release = proof_by_build()
+    release["measured_builds"]["arm64"]["build_name"] = "first"
+    assert release["binary_proof"]["builds"]["arm64"]["first"]["ours"]["standing"] == "built"
+    with pytest.raises(AssertionError):
+        measured_sha256(release, "arm64")
+    assert measured_sha256(release, "x86_64") == "3" * 64
 
 
 def test_the_committed_record_times_the_binaries_and_classes_the_release_record_measured():

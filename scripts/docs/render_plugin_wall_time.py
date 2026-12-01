@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
-"""Write the plugin wall-time section of the Benchmarks page from the release's plugin wall-time record.
+"""Write the plugin wall-time section of the plugin results page from the release's plugin wall-time record.
 
-The page, `docs/benchmarks/current-release.md`, holds the section between the lines
+The page, `docs/benchmarks/plugins.md`, holds the section between the lines
 `<!-- plugin-wall-time: begin -->` and `<!-- plugin-wall-time: end -->`. This script writes everything
 between them and leaves the rest of the page as it is.
 
 Inputs. The README's `## Current release: vX.Y.Z` heading names the release. The record is the file of
 `docs/concordance-provenance/` that states `record: plugin-walltime` and that release or, where the tree
-holds none of that release, the newest release before it that has one: the table's headers name the
-versions measured. A tree with no such record gets an empty section.
+holds none of that release, the newest release before it that has one: the section's opening paragraph
+names the versions measured. A tree with no such record gets an empty section.
 
-The section. A heading, a paragraph that says what a row is, a table, a Method paragraph and a paragraph
-of notes that ends by naming the record. The table has one row per cell of the record, in the record's
-order: the plugin (`No plugin` for a cell without one, with `--hgvs` named where the cell passes it), the
-assembly, and per architecture each engine's figure in seconds, the median of the cell's `wall_seconds`
-of that engine and architecture, rounded half up to two decimals from the record's decimal text, with
-thousands separators. Every count, version, machine class, option value and file name in the prose is
-read from the record, and so are the number of timed runs behind an engine's figures and the full runs
-it discarded before them. The notes say that Ensembl VEP wrote its statistics report where its command
-in the record passes `--stats_text`, and carry the record's `loftee_note` where it has one.
+The section. A heading, a paragraph that says what a figure is, a list that says what a row is, the
+tables, and a Method list that ends by naming the record. Each architecture has a `###` heading that names
+its machine class, and under it one table per assembly, below a bold line that names the assembly. A table
+has four columns and one row per cell of the record on that assembly, in the record's order: the plugin
+(`No plugin` for a cell without one, with `--hgvs` named where the cell passes it), vep-rs's figure in
+seconds, Ensembl VEP's, and `Times faster`. A figure is the median of the cell's `wall_seconds` of that
+engine and architecture, rounded half up to two decimals from the record's decimal text, with thousands
+separators. `Times faster` is Ensembl VEP's median divided by vep-rs's, neither rounded, printed as the
+README prints a ratio: a whole number with `x` where the ratio rounded to one decimal is 100 or more, and
+that one decimal with `x` below, each rounded half up. Every count, version, machine class, option value
+and file name in the prose is read from the record, and so are the number of timed runs behind an engine's
+figures and the full runs it discarded before them. The Method list says that Ensembl VEP wrote its
+statistics report where its command in the record passes `--stats_text`, and carries the record's
+`loftee_note` where it has one.
 
 Refused, each as one `ERROR: [render_plugin_wall_time] ...` line: no heading or several, two records of
 one release, a record whose `release` is not `vX.Y.Z`, a page without the two marker lines in order, a record without a field the section reads, a
-cell without a run of an engine on an architecture, run counts the Method paragraph has no words for,
-and engines that differ in `--fork` or `--buffer_size`. The same tree gives the same bytes. Stdlib only.
+cell without a run of an engine on an architecture, a timed run of zero seconds or fewer, run counts the
+Method list has no words for, and engines that differ in `--fork` or `--buffer_size`. The same tree gives
+the same bytes. Stdlib only.
 
 usage: render_plugin_wall_time.py [--repo DIR] [--check]
 
@@ -44,14 +50,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 COMPONENT = "render_plugin_wall_time"
 RECORDS = "docs/concordance-provenance"
-PAGE = "docs/benchmarks/current-release.md"
+PAGE = "docs/benchmarks/plugins.md"
 KIND = "plugin-walltime"
 BEGIN, END = "<!-- plugin-wall-time: begin -->", "<!-- plugin-wall-time: end -->"
 HEADING = re.compile(r"^## Current release: v(\d+\.\d+\.\d+)\s*$", re.MULTILINE)
 RELEASE = re.compile(r"v\d+\.\d+\.\d+")
-# The engines in column order, and the architectures as the page's other tables name them.
-ENGINES = ("ensembl-vep", "vep-rs")
+# The engines in column order, and the architectures as the release's results page names them.
+ENGINES = ("vep-rs", "ensembl-vep")
 ARCH_LABELS = {"arm64": "ARM", "x86_64": "x86"}
+# The headings of this page and of the release's results page that the section's links name.
+AGREEMENT_LINK = "[Agreement by plugin](#agreement-by-plugin)"
+WALL_TIME_LINK = "[Wall time](current-release.md#wall-time)"
 # Ensembl VEP's flag for its statistics report, which the release's own wall-time runs switch off.
 STATISTICS_FLAG = "--stats_text"
 
@@ -106,6 +115,16 @@ def seconds(value: Decimal) -> str:
     return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,}"
 
 
+def times_faster(slower: Decimal, faster: Decimal) -> str:
+    """`slower` divided by `faster` as the README prints a ratio: a whole number with `x` where the ratio
+    rounded to one decimal is 100 or more, that one decimal with `x` below, each rounded half up."""
+    ratio = slower / faster
+    tenth = ratio.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if tenth < 100:
+        return f"{tenth:f}x"
+    return f"{ratio.quantize(Decimal(1), rounding=ROUND_HALF_UP):,}x"
+
+
 def count(n: int) -> str:
     return f"{n:,}"
 
@@ -127,6 +146,8 @@ def cell_runs(cell: dict, arch: str, engine: str, name: str) -> list[Decimal]:
     walls = field(runs, "wall_seconds", f"{where}, {arch}, {engine}")
     if not isinstance(walls, list) or not walls or not all(isinstance(w, (Decimal, int)) and not isinstance(w, bool) for w in walls):
         fail(f"{where}, {arch}, {engine}: `wall_seconds` is not a list of numbers")
+    if any(w <= 0 for w in walls):
+        fail(f"{where}, {arch}, {engine}: `wall_seconds` holds a run of zero seconds or fewer")
     return [Decimal(w) for w in walls]
 
 
@@ -142,7 +163,7 @@ def shared_option(engines: dict, option: str, name: str) -> str:
 
 
 def run_words(cells: list[dict], arches: list[str], engine: str, name: str) -> str:
-    """How many timed runs stand behind the engine's figures, in the Method paragraph's words."""
+    """How many timed runs stand behind the engine's figures, in the Method list's words."""
     counts = {}
     for cell in cells:
         per_arch = {len(cell_runs(cell, arch, engine, name)) for arch in arches}
@@ -177,7 +198,7 @@ def discarded_words(engine_block: dict, engine: str, name: str) -> str:
 
 
 def class_label(arch: dict, name: str) -> str:
-    """A machine class as the page's other tables write it: `c9gd.8xlarge` (ARM Graviton5)."""
+    """A machine class with its architecture and processor: `c9gd.8xlarge` (ARM Graviton5)."""
     label = ARCH_LABELS.get(field(arch, "arch", f"{name}, `arches`"))
     if label is None:
         fail(f"{name}: no label for the architecture {arch['arch']}")
@@ -207,46 +228,55 @@ def section(name: str, record: dict) -> list[str]:
         fail(f"{name}: the machine classes differ in vCPUs or lack local NVMe")
 
     dataset = labels.pop()
+    ours, reference = engines["vep-rs"]["name"], engines["ensembl-vep"]["name"]
     intro = [
         f"Seconds for one annotation run of the genome-wide {dataset} dataset of each assembly: {variants}.",
-        "A plugin's row is the run of the first row, `No plugin`, with that one plugin added.",
+        f"The engines timed are {titles['vep-rs']} and {titles['ensembl-vep']}.",
+        f"`Times faster` is {reference}'s figure divided by {ours}'s, computed before either is rounded.",
     ]
+    rows = ["A plugin's row is the run of the first row, `No plugin`, with that one plugin added."]
     if hgvs_plugins:
         verb = "reads" if len(hgvs_plugins) == 1 else "read"
-        intro.append(f"{and_list(hgvs_plugins)}, which {verb} `--hgvs`, is added to the run under `--hgvs`.")
-    intro.append(
-        f"The {len(plugins)} plugins timed are verified on real data, and the [Plugins](#plugins) tables score them on "
-        f"{dataset}: a plugin whose data cannot be redistributed is not timed, and neither is TranscriptAnnotator, which "
-        "reads a table of the user's own."
-    )
+        rows.append(f"{and_list(hgvs_plugins)}, which {verb} `--hgvs`, is added to the run under `--hgvs`.")
+    rows.append(f"The {len(plugins)} plugins timed are verified on real data, and the {AGREEMENT_LINK} tables score them on {dataset}.")
+    rows.append("A plugin whose data cannot be redistributed is not timed, and neither is TranscriptAnnotator, which reads a table of the user's own.")
 
     classes = " or ".join(class_label(arch, name) for arch in arches)
-    header = ["Plugin", "Assembly"] + [f"{titles[engine]}, {ARCH_LABELS[arch]} (s)" for arch in arch_ids for engine in ENGINES]
-    table = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
-    for cell in cells:
-        figures = [seconds(statistics.median(cell_runs(cell, arch, engine, name))) for arch in arch_ids for engine in ENGINES]
-        table.append("| " + " | ".join([row_label(cell), cell["assembly"]] + figures) + " |")
+    header = ["Plugin", f"{ours} (s)", f"{titles['ensembl-vep']} (s)", "Times faster"]
+    tables = []
+    for arch in arches:
+        tables += ["", f"### {ARCH_LABELS[arch['arch']]} ({field(arch, 'instance_type', name)})"]
+        for assembly in assemblies:
+            tables += ["", f"**{assembly}**", "", "| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+            for cell in cells:
+                if cell["assembly"] != assembly:
+                    continue
+                medians = {engine: statistics.median(cell_runs(cell, arch["arch"], engine, name)) for engine in ENGINES}
+                figures = [seconds(medians[engine]) for engine in ENGINES]
+                ratio = times_faster(medians["ensembl-vep"], medians["vep-rs"])
+                tables.append("| " + " | ".join([row_label(cell), *figures, ratio]) + " |")
 
     fork, buffer_size = shared_option(engines, "--fork", name), shared_option(engines, "--buffer_size", name)
     method = [
-        (
-            f"**Method.** For a row and architecture both engines ran on one machine, {classes}, {vcpus.pop()} vCPU with "
-            f"local NVMe, each with `--fork {fork}` and `--buffer_size {buffer_size}`; the timed span is the engine's process alone."
-        )
+        f"For a row and architecture both engines ran on one machine: {classes}, {vcpus.pop()} vCPU with local NVMe.",
+        f"Each engine ran with `--fork {fork}` and `--buffer_size {buffer_size}`.",
+        "The timed span is the engine's process alone.",
     ]
-    for n, engine in enumerate(ENGINES):
-        subject = f"{engines[engine]['name']}'s figure is" if n == 0 else f"{engines[engine]['name']}'s is"
-        method.append(f"{subject} {run_words(cells, arch_ids, engine, name)}{discarded_words(engines[engine], engine, name)}.")
-    notes = []
+    for engine in ENGINES:
+        runs = f"{run_words(cells, arch_ids, engine, name)}{discarded_words(engines[engine], engine, name)}"
+        method.append(f"{engines[engine]['name']}'s figure is {runs}.")
     if STATISTICS_FLAG in field(engines["ensembl-vep"], "arguments", name).split():
-        notes.append(
-            f"{engines['ensembl-vep']['name']} ran with `{STATISTICS_FLAG}`, as its concordance reference runs do, where the "
-            "ClinVar rows of [Whole-genome wall time](#whole-genome-wall-time) time it with `--no_stats`."
+        method.append(
+            f"{reference} ran with `{STATISTICS_FLAG}`, as its concordance reference runs do, where the ClinVar rows of "
+            f"the release's {WALL_TIME_LINK} tables time it with `--no_stats`."
         )
     if "loftee_note" in record:
-        notes.append(record["loftee_note"])
-    notes.append(f"Every timed run is in [`{RECORDS}/{name}`](../concordance-provenance/{name}).")
-    return ["## Wall time with each plugin", "", " ".join(intro), "", *table, "", " ".join(method), "", " ".join(notes)]
+        method.append(record["loftee_note"])
+    method.append(f"Every timed run is in [`{RECORDS}/{name}`](../concordance-provenance/{name}).")
+    return [
+        "## Wall time with each plugin", "", " ".join(intro), "", *(f"- {item}" for item in rows), *tables,
+        "", "**Method**", "", *(f"- {item}" for item in method),
+    ]
 
 
 def build(repo: Path) -> tuple[str, str]:
@@ -266,7 +296,7 @@ def build(repo: Path) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description="Write the plugin wall-time section of the Benchmarks page from its record.")
+    ap = argparse.ArgumentParser(description="Write the plugin wall-time section of the plugin results page from its record.")
     ap.add_argument("--repo", type=Path, default=HERE.parents[1], help="repository root")
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 when the page differs")
     args = ap.parse_args(argv)

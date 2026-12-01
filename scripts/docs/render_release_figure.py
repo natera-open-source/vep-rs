@@ -27,7 +27,7 @@ Panels. (a) Raw F1 per dataset on an axis logarithmic in 1 - F1 and reversed, on
 the plot's left edge, with a tool's adjusted F1 as a marker: the genome-wide ClinVar datasets (the
 release record's `concordance` cells), the whole-genome population datasets
 (`population_concordance`, and the population record's `comparator_concordance`), the pool of those
-whole-genome datasets from their summed integer counts, as the README pools them, and the
+whole-genome datasets from their summed integer counts, as the results page pools them, and the
 structural-variant sets, each row the counts of its files pooled, as its label says. A comparator's
 adjusted counts are the `adjusted` block of its dataset record's cell and, on a population dataset,
 its counts less `excluded_perl` and `excluded_rust`; where a record holds none the marker is left
@@ -35,11 +35,16 @@ out, with a printed note and one line in the caption. (b) Wall time per dataset 
 a logarithmic axis that starts at the decade under its smallest value: the population record's
 `wall_time` sums and, for ClinVar, the `per_cell_aggregates` medians of the release record and of
 the comparators' wall-time record. Of the release record's entries of a cell and architecture the
-one that names no `target_cpu` is read, and the value's key says so, since the record may hold
-others that name one; the axis label and the caption say which lines are medians and
+measured build's is read: the one that names no `target_cpu`, a null reading as none,
+or, in a record that states its measured builds under `measured_builds`, the one whose
+`target_cpu` is `measured_builds.<arch>.target_cpu`. The value's key says which of the
+two it is, since the record may hold others, built for another target, which stay out of
+the figure. Two entries that both read as the measured build's are refused, as is a
+`measured_builds` that is no object or names no `target_cpu` for an architecture the
+figure draws. The axis label and the caption say which lines are medians and
 which are sums. The caption calls a cell of the record's `sum_of_cell_medians_sec` a separately
 timed part of its dataset, and adds the clause of the population record's `methodology_note` that
-says what a dataset's sum is of, where it has one. The caption and the alternative text say in how
+says what a dataset's sum is of, where it has one. The caption and the panel's note say in how
 many runs a dataset, or a separately timed part of one, is timed, tool by tool where the tools
 differ, from the number each record states beside a value: `n_clones` of a ClinVar entry,
 `n_clones_per_cell` of a population sum's entry or, where the entry states none, of its engine's
@@ -118,61 +123,73 @@ dashes and the gaps between them are fitted alike to its length, no dash shorter
 the line's width. A line too short for two such dashes and the gap between them takes a finer
 pattern, a shorter first dash before a gap and a last dash of their least lengths, as long as the
 first dash is a pixel and a half; a shorter line cannot show two dashes at the image's size and is
-a solid stub, and so the caption and the alternative text call the join a line. Every F1 is 2I/(A+B) from the record's integer counts, rounded half
-up to nine places, as the README's tables print it. A mark's place on the axis is taken from the
+a solid stub, and so the texts call the join a line. Every F1 is 2I/(A+B) from the record's integer counts, rounded half
+up to nine places, as the tables of the results pages print it. A mark's place on the axis is taken from the
 counts and never from the printed figure, and an F1 is exactly 1 only when its counts are equal:
 one that prints as 1.000000000 from unequal counts stands short of the floor, as a bar and as a
-diamond, and carries no drawn label. Every wall time is rounded as the README prints it.
+diamond, and carries no drawn label. Every wall time is rounded as the results page prints it.
 
-Texts. The caption says once that on an F1 axis a value is a place, not a length. The caption and the
-alternative text say for each F1 panel that a marker is joined to the end of its bar by a line
-where the two differ (a line, since a join too short to show two dashes is drawn solid), and once each that a marker standing at the end of its bar means that the raw
-and the adjusted F1 are equal as drawn.
+Texts. The caption says once that on an F1 axis a value is a place, not a length. It says for each F1
+panel that a marker is joined to the end of its bar by a line where the two differ (a line, since a join
+too short to show two dashes is drawn solid), and once that a marker standing at the end of its bar means
+that the raw and the adjusted F1 are equal as drawn.
 Where a comparator has an adjusted marker, the caption quotes what its adjusted figure applies from
 the population record's `comparator_concordance.note`, the sentence of it that speaks of the
 adjusted figure, and says nothing on it where the record holds no such sentence, nor in a draft,
 whose figures the note of a final record may not hold for. It states that the
 released tool matches the reference exactly except for the documented divergences only over records
 whose every adjusted F1 of the released tool is exactly 1; over any other record it says in that
-sentence's place that the render is a draft of a state that is not shipped. The alternative text
-says, panel by panel, what the panel holds as it is drawn: its tools and the mark each has, for the
-wall-time panel the order of the tools' circles on a row from the left, since that panel tells its
-tools apart by colour alone, and for
-the plugin panel what its groups of rows are scored on, in the caption's clauses, on how many rows
-a comparator has a figure and on how many a cross, and on how
-many the released tool's adjusted F1 is exactly 1. Both texts say in one sentence which datasets
-each tool's counts cover on the rows scored on real data, from the entries each row sums: the
-population datasets a tool's rows sum beside ClinVar, assembly by assembly and each as the
-population record labels it, every row of the tool that covers fewer with what it covers, and a
+sentence's place that the render is a draft of a state that is not shipped. The caption says in one
+sentence which datasets each tool's counts cover on the rows scored on real data, from the entries
+each row sums: the population datasets a tool's rows sum beside ClinVar, assembly by assembly and each
+as the population record labels it, every row of the tool that covers fewer with what it covers, and a
 tool whose rows cover ClinVar alone; the sentence has its key among the values file's `sources`.
 No panel names a version: the legend alone names
 each tool with the version its records state, and a reference whose wall time stands at another
-version than its concordance with that version beside it. Of such a reference both texts say, after
+version than its concordance with that version beside it. Of such a reference the caption says, after
 the wall-time panel's part, at which version its wall times stand and against which version's
 output the concordance panels compare, each version with its records and keys among the values
 file's `sources`. An F1 axis is labelled F1 against the reference, and
-the legend says that a bar is the raw F1. Both texts also say, from the record's own counts and
+the legend says that a bar is the raw F1. The caption also says, from the record's own counts and
 each with its key among the values file's `sources`, what the image leaves unsaid: the row names of
 the plugin panel where they are more than its plugins, the rows on which the tools' figures are
 summed over different numbers of the row's sets, each such number kept again by itself with the
 entries it counts, and how many of the released tool's adjusted
-markers stand where the axis reads 1, past its break; and they state the count each tool reads in
-the panel of counts. The reason a comparator's crosses stand for, which both texts give, has one
-entry among the `sources` too, and so has each number of rows the alternative text gives of the
-plugin panel and, where the order of the tools' circles differs between rows, of the wall-time
-panel, with what it counts of the panel's values. A sentence whose record holds nothing to say is
+markers stand where the axis reads 1, past its break; and it states the count each tool reads in
+the panel of counts. The reason a comparator's crosses stand for, which the caption gives, has one
+entry among the `sources` too. A sentence whose record holds nothing to say is
 left out. For panel (e) the caption says what the bar counts and against which reference, the
 counts of the block's sets under the block's labels, that the caches that are not exact are named
 on the supported-genomes page where the block counts one, and for each comparator with a row one
 sentence built from the tool's name, the version its entry states and the clauses of the entry's
 statements: what the comparator's own documentation says, and that the tool therefore has no
-counterpart in the panel. The alternative text says what the panel holds as it is drawn, the bar
-with its label and each cross with its reason, then the sets' counts and the same sentence. The
+counterpart in the panel. The
 reference, each set's counts and each comparator's sentence have their keys among the `sources`.
 
+Short texts. Three texts are written for the pages that show the image, each within a limit counted in
+words. `caption_short` is one sentence of at most 30 words, the caption's lead: the released tool against
+the reference, with the comparators. `alt_text` is one sentence of at most 40 words: how many panels
+compare which tools against the reference and, after a colon, what each panel shows, in the words that
+open its part of the caption. A sentence past its limit is written without the comparators, or without
+the list of the panels. In a draft both open with the draft's mark as a clause, and the alternative text
+lists no panel. `panel_notes` holds one note a panel, in panel order, of at most 120 words in sentences of
+at most 45: the panel's letter, then the caption's sentences on the panel, a long one cut at its
+semicolons, and what the panel holds as it is drawn. The wall-time panel's note says which circles are
+filled and which open, and the order of the tools' circles on a row from the left, since that panel tells
+its tools apart by colour alone. The plugin panel's note says on how many rows each comparator has a
+figure, on how many of those its marker where that is fewer, and on how many a cross, and on how many the
+released tool's adjusted F1 is exactly 1. The note of the panel of counts carries the two sentences drawn
+under the panel. The first F1 panel's note also takes what the caption says of every F1 panel: that a
+value is a place, where an F1 of exactly 1 is drawn, with a shorter opening, and what a marker at the
+end of its bar means. The sentences are candidates in a fixed order of rank, taken while the note stays
+within its limits, and one that does not fit stands in the caption alone, as do the caption's sentences on
+the datasets a tool's counts cover, on the row names, on the differing numbers of sets and on a
+comparator's adjusted figure. Each number of rows a note prints, counted from the panel's own values, has
+its entry among the `sources` with what it counts.
+
 Two layers. The values layer uses the standard library alone and writes the values file: `image`,
-`canvas`, `alt_text`, `caption`, `notes` (the lines drawn inside the image that are no panel's),
-`sources` (each figure or sentence of the two texts and of a note that no panel's value holds, as
+`canvas`, `alt_text`, `caption_short`, `caption`, `panel_notes`, `notes` (the lines drawn inside the image
+that are no panel's), `sources` (each figure or sentence of the texts and of a note that no panel's value holds, as
 `text` with the `record` and `key` it is drawn from; one whose record holds no such key is left out
 of the texts), `tools` (each `id`, `name`, `version` and `colour`, and `wall_time_version` for a
 reference whose wall time stands at another version), `records` (each file with its digest) and
@@ -193,7 +210,7 @@ counts of the released tool that are unequal and round to 1 at nine places (the 
 adjusted F1 is exactly 1 or the record is not a shipped state), a plugin record whose `gate` block
 does not say it passed for the released tool, and records that do not all state one release.
 --draft draws the last two as a marked draft: a line inside the image, which also opens the caption
-and the alternative text, and never under `docs/assets/`. A draft also draws what panel (e) refuses,
+and, as a clause, the short caption and the alternative text, and never under `docs/assets/`. A draft also draws what panel (e) refuses,
 each with a printed note: it leaves out the row of a comparator the block does not list or lists
 without a statement, and draws an entry stated at another version, naming each version. Of the plugin record's entries and
 statements on the population datasets, one on a dataset the population record does not list or of
@@ -309,8 +326,15 @@ PANEL_TITLES = {
     "e": "Ready-made Ensembl VEP caches, exact of checked",
 }
 PANEL_AXES = {"a": "f1", "b": "seconds", "c": "f1", "d": "count", "e": "count"}
-# What a row of each F1 panel is, in the alternative text.
-F1_ROWS = {"a": "dataset", "c": "plugin"}
+# What each panel shows, as the alternative text lists the panels: the words that open the panel's part of
+# the caption, and for panel (e) the subject of those words.
+ALT_CLAUSES = {
+    "a": "raw F1 per dataset", "b": "wall time per dataset and architecture", "c": "raw F1 per plugin",
+    "d": "the plugins each tool reads", "e": "the ready-made Ensembl VEP caches checked",
+}
+# The most words of each text a page shows, counted as whitespace separates them: the short caption, the
+# alternative text, a panel's note and one sentence of a note. A note is one list item of the results page.
+CAPTION_SHORT_WORDS, ALT_WORDS, NOTE_WORDS, NOTE_SENTENCE_WORDS = 30, 40, 120, 45
 # The groups of panel (a); `{count}` is the number of whole-genome datasets the pooled row pools, in words.
 DATASET_GROUPS = (
     "Genome-wide ClinVar", "Whole-genome population datasets", "The {count} whole-genome datasets, pooled", "Structural variants",
@@ -324,10 +348,13 @@ COUNT_WORDS = {1: "One panel", 2: "Two panels", 3: "Three panels", 4: "Four pane
 # What follows a panel's title over its second part, which carries no letter.
 CONTINUED = ", continued"
 DRAFT_LINE = "Draft: not drawn from one release's final records."
-COUNTS_NOTE = (
-    "Counts are of the {supported} plugin{plural} {released} supports, of {reference}'s {listed}. Plugins {released} does not "
-    "port are not counted; the README lists them by reason."
-)
+# The draft line as the clause that opens a text of one sentence: the short caption and the alternative text.
+DRAFT_CLAUSE = "Draft, not drawn from one release's final records"
+# The two sentences of the note under the panel of counts. The page they name is docs/benchmarks/plugins.md,
+# whose section of the plugins not ported lists them by reason.
+COUNTS_OF = "Counts are of the {supported} plugin{plural} {released} supports, of {reference}'s {listed}."
+COUNTS_NOT_PORTED = "Plugins {released} does not port are not counted; the plugin results page lists them by reason."
+COUNTS_NOTE = f"{COUNTS_OF} {COUNTS_NOT_PORTED}"
 SUPPORT_LEFT_OUT = "The panel of the plugins each tool reads is left out: the records hold no count for {tools}."
 # The caption's sentence on what a comparator's adjusted figure applies, in the words of the population
 # record's note on it; a record without such a note gives no sentence, and a draft carries none.
@@ -350,17 +377,17 @@ PLACE_SENTENCE = (
 # its whole dataset on one architecture, and a population dataset's cells are the parts its sum adds up.
 SUMMED_PARTS = "its dataset's separately timed parts"
 RUNS_SUBJECT = "each dataset, or each separately timed part of one,"
-# The two sentences of the caption and of the alternative text on a reference whose wall time stands at another
+# The two sentences of the caption and of the wall-time panel's note on a reference whose wall time stands at another
 # version than its concordance: `{timed}` and `{scored}` are the reference's name with each version, and the
 # second sentence opens with the F1 panels by their number. The legend's entry of such a reference follows.
 TIMED_APART = "{reference}'s wall times are {timed}'s figures, carried forward from the earlier reference generation."
 SCORED_APART = "{panels} against {scored}'s output."
 SCORED_PANELS = ("The concordance panel compares", "The concordance panels compare")
 TIMED_LEGEND = "{label} (wall time: {version})"
-# The one sentence of the caption and of the alternative text on a marker without a line from its bar:
+# The caption's one sentence on a marker without a line from its bar, a candidate of the first F1 panel's note:
 # the line's length is the distance between the places of the two figures.
 AGREE_SENTENCE = "A marker standing at the end of its bar means that the tool's raw and adjusted F1 are equal as drawn."
-# Sentences of the caption and the alternative text on what the image leaves unsaid, each from the record's own
+# Sentences of the caption on what the image leaves unsaid, each from the record's own
 # counts: the plugin panel's row names where they are more than its plugins, the rows whose tools are summed
 # over different numbers of sets, and the place of an F1 of exactly 1. The last two strings are the keys the
 # values file names for the sentences before them.
@@ -369,7 +396,7 @@ UNEVEN_SENTENCE = (
     "A row's figure sums the per-feature entries that the record holds for the tool on the row's own dataset or corpus, each scored by "
     "itself, and the tools differ in the number of those entries on {count} row{plural}: {rows}."
 )
-# The sentence of the caption and of the alternative text on the datasets a tool's counts cover on the plugin
+# The sentence of the caption on the datasets a tool's counts cover on the plugin
 # panel's rows scored on real data, which names the bar by no second word: its clause for a tool whose rows sum
 # population datasets, with the builds' datasets and the rows that cover fewer, its clause for a tool whose
 # every such row is of ClinVar alone, and the key the values file names for the sentence.
@@ -384,14 +411,10 @@ COVERAGE_KEY = (
     "the per-feature entries of each engine on a row of the plugin panel scored on real data, in real_data and population_data: their datasets, each "
     "named by its label among the population record's datasets"
 )
-EXACT_SENTENCE = (
-    "An F1 of exactly 1 has no place on a scale of 1 - F1: it is drawn where the axis reads 1, past a break in the axis line, and {exact} "
-    "of the {markers} adjusted marker{plural} of {released} stand{one} there."
-)
-# The alternative text's sentence, and its key, on a plugin panel whose groups the layout splits over the two
-# columns: read without the image, that text alone says so.
-CONTINUES_SENTENCE = "The plugin panel runs over both columns: its groups from {group} on continue in the second column, under the same title."
-CONTINUES_KEY = "rows: scored_on (the plugin panel's groups in the order the figure gives them, which the layout splits over the two columns)"
+EXACT_DRAWN = "drawn where the axis reads 1, past a break in the axis line, and {exact} of the {markers} adjusted marker{plural} of {released} stand{one} there."
+EXACT_SENTENCE = f"An F1 of exactly 1 has no place on a scale of 1 - F1: it is {EXACT_DRAWN}"
+# The same sentence as the first F1 panel's note carries it, whose opening sentence names the scale.
+EXACT_NOTE = f"An F1 of exactly 1 is {EXACT_DRAWN}"
 UNEVEN_KEY = "the per-feature entries of each engine on a row of the plugin panel (plugin, assembly, dataset or corpus): their number"
 # The key of the reason the caption quotes for a tool's crosses: the record states it once per plugin it lists as
 # absent for the tool's engine, and one reason for all of them.
@@ -399,7 +422,7 @@ ABSENT_KEY = "absent[engine={engine}].reason (one reason for every plugin the re
 # What follows the name of a tool's per-feature entries on a row in the key of the number of sets the texts print.
 SETS_KEY = "the number of entries"
 EXACT_KEY = "the adjusted counts of {released} on every row of the F1 panels: equal counts are an F1 of exactly 1"
-# The keys of the numbers of rows the alternative text gives of a panel, each a count of the values file's own rows
+# The keys of the numbers of rows a panel's note gives of its panel, each a count of the values file's own rows
 # of that panel: the rows that hold a value of a tool and kind, the rows on which a tool's marker has equal counts,
 # every row, the rows that hold a marker, and the rows whose markers stand in one order of their tools.
 PANEL_ROWS_KEY = "panels[id={panel}]: the rows that hold a value of tool={tool}, kind={kind}: their number"
@@ -409,12 +432,17 @@ PANEL_TIMED_KEY = "panels[id={panel}]: the rows that hold a value of kind=marker
 PANEL_ORDER_KEY = "panels[id={panel}]: the rows whose values of kind=marker, from the smallest, are of {tools}: their number"
 RAW_LEGEND = "Bar: raw F1"
 JOIN_CLAUSE = "joined to the end of its bar by a line where the two differ"
+# The sentences of the wall-time panel's note on its circles, which the panel tells apart by colour alone: the
+# architectures by their fill, and the tools by their order on a row, from the shortest time.
+CIRCLES_SENTENCE = "Circles are filled for {filled} and open for {open}."
+ORDER_EVERY = "From left to right, the circles of every dataset and architecture are those of {tools}."
+ORDER_SEVERAL = "From left to right, the circles of a dataset and architecture are those of {listed}."
 F1_AXIS_SCALE = "log(1 − F1) scale; further right is better"
 SECONDS_AXIS = "Wall time (s), log scale; further left is better"
 SECONDS_STATISTICS = "{medians}: medians; other datasets: sums of medians"
 COUNT_AXIS = "Plugins read"
 # Panel (e), the genomes checked from their ready-made caches: the release record's block, the axis label, the
-# clause that opens the panel's part of the caption and of the alternative text, and their sentences. Every
+# clause that opens the panel's part of the caption and its note, and their sentences. Every
 # number, label and name of them is read from the block. A comparator's sentence gives what its own
 # documentation says, in the clauses of the block's entry for it, and nothing of a run.
 GENOMES_BLOCK = "genome_checks"
@@ -427,8 +455,6 @@ GENOMES_COUNTED = (
 GENOMES_SETS = "By set, exact of checked: {sets}."
 GENOMES_NOT_EXACT = "The caches that are not exact are named on the supported-genomes page."
 GENOMES_ABSENT = "{tool}'s documentation says {says}, so it has no counterpart in this panel, where a cross stands in its row."
-GENOMES_DRAWN = "a bar for {released}, labelled {label}"
-GENOMES_CROSSED = "for {tool} a cross ({reason}) and no bar"
 GENOMES_SET_KEY = GENOMES_BLOCK + ".sets[label={label}].label, exact, checked"
 GENOMES_ABSENT_KEY = GENOMES_BLOCK + ".absent[engine={engine}].stated_by.version, statements[].says"
 DRAFT_HELP = "draw a marked draft from a plugin record whose gate block does not read passed for the released tool, or from records of several releases"
@@ -671,7 +697,7 @@ def f1(intersection: int, a: int, b: int, where: str) -> str:
 
 
 def released_adjusted_f1(matched: int, reference: int, engine: int, where: str, released: str) -> str:
-    """The released tool's adjusted F1 at nine places, as the README prints it. Counts that are unequal and
+    """The released tool's adjusted F1 at nine places, as the results page prints it. Counts that are unequal and
     round to 1 are refused by name: the figure would print an exact 1 for a row that is not exact."""
     value = f1(matched, reference, engine, where)
     if Decimal(value) == 1 and not matched == reference == engine:
@@ -828,8 +854,8 @@ class Reader:
         self.emptied.setdefault(tool["name"], []).append((label, key))
 
     def source(self, text: str, record: dict, key: str) -> str:
-        """Keep, for the values file, the record and key a figure or sentence of the caption, of the alternative
-        text or of a note is drawn from, where no panel's value holds it; returns the text."""
+        """Keep, for the values file, the record and key a figure or sentence of the caption, of a panel's note
+        or of a note drawn inside the image is drawn from, where no panel's value holds it; returns the text."""
         self.sources.append({"text": text, "record": record["file"], "key": key})
         return text
 
@@ -1060,7 +1086,7 @@ def population_row(reader: Reader, released_row: dict, comparator_rows: dict, ke
 
 
 def pooled_row(reader: Reader, pool: dict, rows: int) -> dict:
-    """The pool of panel (a)'s whole-genome rows, as the README pools them: each tool's F1 from its counts summed
+    """The pool of panel (a)'s whole-genome rows, as the results page pools them: each tool's F1 from its counts summed
     over the ClinVar cells and the population datasets, its adjusted F1 from its summed adjusted counts. A
     comparator without a figure on every one of the rows loses its bar with a printed note, and one without
     adjusted counts on every one of them its marker."""
@@ -1168,14 +1194,34 @@ def panel_datasets(reader: Reader) -> list[dict]:
     return [dict(zip(("label", "rows"), group)) for group in zip(labels, (clinvar, rows, pooled, structural))]
 
 
+def measured_targets(release: dict) -> dict[str, str] | None:
+    """The compiler target of the measured build on each architecture the figure draws, from the release
+    record's `measured_builds`; None for a record without the block. A block that is no object, and an
+    architecture for which it names no `target_cpu`, a string that is not empty, are refused by name."""
+    if "measured_builds" not in release["data"]:
+        return None
+    block = release["data"]["measured_builds"]
+    if not isinstance(block, dict):
+        fail(f"{release['file']} measured_builds is not an object")
+    targets = {}
+    for arch, _ in ARCHES:
+        build = block.get(arch)
+        target = build.get("target_cpu") if isinstance(build, dict) else None
+        if not isinstance(target, str) or not target:
+            fail(f"{release['file']} measured_builds names no target_cpu for {arch}")
+        targets[arch] = target
+    return targets
+
+
 def panel_wall_time(reader: Reader) -> list[dict]:
     """Panel (b): one group per dataset and one row per architecture, each tool the registry admits to a
-    speed panel as a marker. ClinVar reads whole-file medians, a population dataset the sum of its
-    per-chromosome medians; two medians, or two sums, of one tool, dataset and architecture are refused by
-    name."""
+    speed panel as a marker. ClinVar reads whole-file medians, the released tool's from the measured build's
+    entry, and a population dataset the sum of its per-chromosome medians; two medians, or two sums, of one
+    tool, dataset and architecture are refused by name."""
     release, population = reader.chosen["release"], reader.chosen["population"]
     tools = [tool for tool in reader.tools if tool["speed"]]
     wall = block_of(population["data"], "wall_time", population["file"])
+    targets = measured_targets(release)
     groups = []
     for cell, name, assembly in CLINVAR_CELLS:
         rows = []
@@ -1184,12 +1230,15 @@ def panel_wall_time(reader: Reader) -> list[dict]:
             for tool in tools:
                 if tool["role"] == "released":
                     record, engine = release, None
+                    # An entry is the measured build's when it names no CPU target or, in a record that states its
+                    # measured builds, the measured build's of its architecture; any other names another build.
                     matches = [
                         a for a in block_of(release["data"], "per_cell_aggregates", release["file"], list)
-                        if isinstance(a, dict) and a.get("suite_id") == cell and a.get("arch") == arch and "target_cpu" not in a
+                        if isinstance(a, dict) and a.get("suite_id") == cell and a.get("arch") == arch
+                        and (a.get("target_cpu") is None or (targets is not None and a["target_cpu"] == targets[arch]))
                     ]
                     if not matches:
-                        fail(f"{release['file']} has no per_cell_aggregates entry for {cell} on {arch}")
+                        fail(f"{release['file']} has no per_cell_aggregates entry of the measured build for {cell} on {arch}")
                 else:
                     record = reader.chosen["walltime"].get(tool["id"])
                     aggregates = record["data"].get("per_cell_aggregates") if record is not None else None
@@ -1202,11 +1251,16 @@ def panel_wall_time(reader: Reader) -> list[dict]:
                         continue
                     engine = matches[0]["engine"]
                 if len(matches) > 1:
-                    whose = "" if engine is None else f" of {engine}"
+                    whose = " of the measured build" if engine is None else f" of {engine}"
                     fail(f"{record['file']} has {len(matches)} per_cell_aggregates entries{whose} for {cell} on {arch}; the figure reads one")
-                # The released tool's median is read from the entry that names no CPU target, and its key names that
-                # condition: a record may hold further entries of the cell and architecture that name one.
-                selector = f"suite_id={cell},arch={arch},no target_cpu" if engine is None else f"engine={engine},suite_id={cell},arch={arch}"
+                # The released tool's key names the condition its entry is read by, no CPU target or the measured
+                # build's: a record may hold further entries of the cell and architecture, built for another.
+                if engine is None:
+                    named = matches[0].get("target_cpu")
+                    build = "no target_cpu" if named is None else f"target_cpu={named}"
+                    selector = f"suite_id={cell},arch={arch},{build}"
+                else:
+                    selector = f"engine={engine},suite_id={cell},arch={arch}"
                 key = f"per_cell_aggregates[{selector}].median_sec"
                 values.append(reader.value(tool, "marker", seconds(matches[0].get("median_sec"), 2, f"{record['file']} {key}"), record, key))
                 reader.run_count(tool, matches[0].get("n_clones"), record, f"per_cell_aggregates[{selector}].n_clones")
@@ -1612,7 +1666,7 @@ def crossed_rows(panel: dict) -> list[tuple[dict, dict]]:
 
 
 def genomes_sentences(reader: Reader, panel: dict) -> dict:
-    """The sentences the caption and the alternative text take for panel (e), built once, every number, label
+    """The sentences the caption and the panel's note take for panel (e), built once, every number, label
     and name from the block and each kept among the values file's sources: `counted`, what the bar counts,
     against the reference the block names; `sets`, the counts of the block's sets under the block's labels;
     `not_exact`, that the caches that are not exact are named on the supported-genomes page, or None where the
@@ -1679,7 +1733,7 @@ def run_groups(reader: Reader) -> list[tuple[str, list[dict]]]:
 
 
 def runs_clause(reader: Reader) -> str:
-    """The clause of the caption and the alternative text on the runs a wall-time cell holds, which names a cell
+    """The clause of the caption and of the wall-time panel's note on the runs a wall-time cell holds, which names a cell
     as what it is, a dataset or a separately timed part of one: one number where every tool's cells hold as
     many, otherwise the fewest with its tools, against each other number with its tools. Empty without the
     groups of `run_groups`."""
@@ -1694,8 +1748,8 @@ def runs_clause(reader: Reader) -> str:
     return f"{timed} for {and_list([tool['name'] for tool in tools])}, against {against}"
 
 
-def apart_sentences(reader: Reader, panels: list[dict]) -> str:
-    """The two sentences of the caption and of the alternative text on a reference whose wall time stands at
+def apart_sentences(reader: Reader, panels: list[dict]) -> list[str]:
+    """The two sentences of the caption and of the wall-time panel's note on a reference whose wall time stands at
     another version than its concordance: the version its wall times stand at, and the version against whose
     output the F1 panels compare. Each version is kept among the values file's sources: the wall time's with
     each timing record and key that states it, the concordance's with the release record's `perl_reference`
@@ -1704,7 +1758,7 @@ def apart_sentences(reader: Reader, panels: list[dict]) -> str:
     marks = [value["tool"] for panel in panels if PANEL_AXES[panel["id"]] == "seconds" for group in panel["groups"] for row in group["rows"]
              for value in row["values"]]
     if apart is None or reference["id"] not in marks:
-        return ""
+        return []
     release = reader.chosen["release"]
     timed = f"{reference['name']} {apart[1]}"
     for _, file, key in reader.timed[reference["id"]]:
@@ -1712,7 +1766,7 @@ def apart_sentences(reader: Reader, panels: list[dict]) -> str:
     families = block_of(release["data"], "perl_reference", release["file"])
     scored = reader.source(f"{reference['name']} {apart[0]}", release, ", ".join(f"perl_reference.{family}.image" for family in families))
     compared = SCORED_PANELS[sum(PANEL_AXES[panel["id"]] == "f1" for panel in panels) > 1]
-    return f"{TIMED_APART.format(reference=reference['name'], timed=timed)} {SCORED_APART.format(panels=compared, scored=scored)}"
+    return [TIMED_APART.format(reference=reference["name"], timed=timed), SCORED_APART.format(panels=compared, scored=scored)]
 
 
 def methodology_clause(reader: Reader) -> str | None:
@@ -1789,7 +1843,7 @@ def coverage_sentence(reader: Reader) -> str | None:
     return reader.source(COVERAGE_SENTENCE.format(clauses="; ".join(clauses)), whose, COVERAGE_KEY)
 
 
-def stand_in_sentences(reader: Reader) -> str:
+def stand_in_sentences(reader: Reader) -> list[str]:
     """The caption's sentence for each reference of the plugin record that ran a plugin's module with stand-in
     files, with the package of a derived image, each kept with the keys it is drawn from; a stand-in for a
     plugin without a clause is refused by name."""
@@ -1810,18 +1864,18 @@ def stand_in_sentences(reader: Reader) -> str:
                 fail(f"{plugins['file']} perl_reference's derived image for {plugin} names no package: {package!r}")
             sentence += f", on the {reader.reference['name']} image with {package.split('=')[0]} added"
             key += f", perl_reference[{index}].derived_image.package"
-        if f" {sentence}." not in sentences:
-            sentences.append(f" {reader.source(f'{sentence}.', plugins, key)}")
-    return "".join(sentences)
+        if f"{sentence}." not in sentences:
+            sentences.append(reader.source(f"{sentence}.", plugins, key))
+    return sentences
 
 
-def circle_order(reader: Reader, panel: str, rows: list[dict]) -> str:
-    """The alternative text's clause on the order of the tools' circles on a row of the wall-time panel, whose
+def circle_order(reader: Reader, panel: str, rows: list[dict]) -> tuple[str, list[tuple[str, dict, str]]]:
+    """The sentence of the wall-time panel's note on the order of the tools' circles on a row of the panel, whose
     id is `panel`, from the left, where the shortest time stands: the panel tells its tools apart by colour
     alone, which a text read without the image cannot. One order is named for every row, and several orders
-    each with the number of rows that have it; rows of one circle each have no order to name. Equal times keep
-    the tools' own order. Each number of rows the clause prints is kept among the values file's sources, with
-    what it counts of the panel's rows and the records of the panel's values."""
+    each with the number of rows that have it; rows of one circle each have no order to name, and the sentence
+    is empty. Equal times keep the tools' own order. With the sentence comes the source of each number of rows
+    it prints: the number, the records of the panel's values and what it counts of the panel's rows."""
     names = {tool["id"]: tool["name"] for tool in reader.tools}
     orders: dict[tuple[str, ...], int] = {}
     for row in rows:
@@ -1830,118 +1884,122 @@ def circle_order(reader: Reader, panel: str, rows: list[dict]) -> str:
             order = tuple(value["tool"] for value in timed)
             orders[order] = orders.get(order, 0) + 1
     if all(len(order) < 2 for order in orders):
-        return ""
+        return "", []
     named = {order: and_list([names[tool] for tool in order]) for order in orders}
     if len(orders) == 1:
-        return f"; from left to right, the circles of every dataset and architecture are those of {named[next(iter(orders))]}"
+        return ORDER_EVERY.format(tools=named[next(iter(orders))]), []
     whose = {"file": " and ".join(dict.fromkeys(file for row in rows for value in row["values"] for file in value["record"].split(" and ")))}
     total = sum(orders.values())
-    listed = []
+    listed, sources = [], []
     for order, number in orders.items():
-        reader.source(str(number), whose, PANEL_ORDER_KEY.format(panel=panel, tools=", ".join(f"tool={tool}" for tool in order)))
+        sources.append((str(number), whose, PANEL_ORDER_KEY.format(panel=panel, tools=", ".join(f"tool={tool}" for tool in order))))
         if not listed:
-            # The number of rows that hold a circle is kept once, where the clause first prints it.
-            reader.source(str(total), whose, PANEL_TIMED_KEY.format(panel=panel))
+            # The number of rows that hold a circle is kept once, where the sentence first prints it.
+            sources.append((str(total), whose, PANEL_TIMED_KEY.format(panel=panel)))
         listed.append(f"{named[order]} on {number} of the {total}")
-    return f"; from left to right, the circles of a dataset and architecture are those of {and_list(listed)}"
+    return ORDER_SEVERAL.format(listed=and_list(listed)), sources
 
 
-def exact_sentence(exact: int, markers: int, released: str) -> str:
+def exact_sentence(exact: int, markers: int, released: str, wording: str = EXACT_SENTENCE) -> str:
     """The sentence on where an F1 of exactly 1 is drawn, with how many of the released tool's adjusted markers
-    stand there: its noun agrees with the number of markers and its verb with the number that stand there."""
-    return EXACT_SENTENCE.format(exact=exact, one="s" if exact == 1 else "", markers=markers, plural="" if markers == 1 else "s", released=released)
+    stand there, in the caption's wording or the one given: its noun agrees with the number of markers and its
+    verb with the number that stand there."""
+    return wording.format(exact=exact, one="s" if exact == 1 else "", markers=markers, plural="" if markers == 1 else "s", released=released)
 
 
-def alt_sentence(reader: Reader, panel: dict) -> str:
-    """The alternative text's sentence for a panel, which says what the panel holds as it is drawn: the tools
-    with a mark in it and the mark each has. The wall-time panel's also names the order of the tools' circles
-    on a row, from the left, and the runs a cell holds. The plugin panel's also says what its groups of rows are
-    scored on, in the caption's clauses, and, for each comparator, on how many
-    rows it has a figure, on how many of those its marker where that is fewer, and on how many a cross; and, as
-    the panel's result, on how many rows the released tool's adjusted F1 is exactly 1. Every count is of the
-    panel's own values, and each number of rows the sentence prints is kept among the values file's sources."""
+def row_counts(reader: Reader, panel: dict) -> list[tuple[int, list[str], list[tuple[str, dict, str]]]]:
+    """The sentences of the plugin panel's note on its rows as they are drawn, each a candidate of `fitted_note`
+    with the sources of its numbers: for each comparator, on how many rows it has a figure, on how many of
+    those its marker where that is fewer, and on how many a cross, with the reason; then, as the panel's result
+    and ahead of them in rank, on how many rows the released tool's adjusted F1 is exactly 1. Every count is of
+    the panel's own values, and a source says what its number counts of them."""
     rows = [row for group in panel["groups"] for row in group["rows"]]
+    plugins = reader.chosen["plugins"]
 
     def holding(kind: str, tool: dict) -> list[dict]:
         return [row for row in rows if any(value["tool"] == tool["id"] and value["kind"] == kind for value in row["values"])]
 
-    def holders(kind: str) -> list[str]:
-        return [tool["name"] for tool in reader.tools if holding(kind, tool)]
+    def counted(kind: str, tool: dict) -> tuple[str, dict, str]:
+        return str(len(holding(kind, tool))), plugins, PANEL_ROWS_KEY.format(panel=panel["id"], tool=tool["id"], kind=kind)
 
-    axis = PANEL_AXES[panel["id"]]
-    if axis == "seconds":
-        arches = list(dict.fromkeys(row["label"] for row in rows))
-        circles = f", filled for {arches[0]} and open for {arches[1]}" if len(arches) == 2 else ""
-        runs = runs_clause(reader)
-        return (f"Wall time per dataset and architecture of {and_list(holders('marker'))}, a circle each{circles}{circle_order(reader, panel['id'], rows)}"
-                f"{'; ' if runs else ''}{runs}.")
-    if panel["id"] == "e":
-        label = next(value["value"] for row in rows for value in row["values"] if value["tool"] == reader.released["id"] and value["kind"] == "text")
-        drawn = [GENOMES_DRAWN.format(released=reader.released["name"], label=label)]
-        drawn += [GENOMES_CROSSED.format(tool=row["label"], reason=value["value"]) for row, value in crossed_rows(panel)]
-        sentences = genomes_sentences(reader, panel)
-        return " ".join([f"{GENOMES_CLAUSE[0].upper()}{GENOMES_CLAUSE[1:]}: {'; '.join(drawn)}.", sentences["sets"], *sentences["absent"]])
-    if axis == "count":
-        reads = [value["value"] for row in rows for value in row["values"] if value["kind"] == "text"]
-        return f"The plugins read by {and_list(holders('bar'))}, a bar each: {and_list(reads)}."
-    barred, marked = holders("bar"), holders("marker")
-    groups = f" ({'; '.join(plugin_clauses(reader, panel))})" if panel["id"] == "c" else ""
-    sentence = f"Raw F1 per {F1_ROWS[panel['id']]}{groups} as a bar for {'each of ' if len(barred) > 1 else ''}{and_list(barred)}"
-    if marked:
-        whose = ("each tool's" if len(barred) > 1 else "its") if marked == barred else f"{and_list(marked)}'s"
-        sentence += f", with {whose} adjusted F1 as a marker joined to the end of the bar by a line where the two differ"
-    if panel["id"] != "c":
-        return f"{sentence}."
-    def counted(kind: str, tool: dict) -> int:
-        """The number of the panel's rows that hold a value of `kind` of `tool`, kept among the values file's
-        sources as the sentence prints it, with what it counts."""
-        held = len(holding(kind, tool))
-        reader.source(str(held), reader.chosen["plugins"], PANEL_ROWS_KEY.format(panel=panel["id"], tool=tool["id"], kind=kind))
-        return held
-
-    total: list[str] = []
-
-    def of_rows() -> str:
-        """The words that close a count of the panel's rows, with the number of its rows, which is kept among the
-        values file's sources once, where the sentence first prints it."""
-        if not total:
-            total.append(reader.source(str(len(rows)), reader.chosen["plugins"], PANEL_TOTAL_KEY.format(panel=panel["id"])))
-        return f"of the {total[0]} row{'' if len(rows) == 1 else 's'}"
-
-    clauses = []
+    # The number of the panel's rows closes a count of them, and is kept once, where the note first prints it.
+    total = (str(len(rows)), plugins, PANEL_TOTAL_KEY.format(panel=panel["id"]))
+    of_rows = f"of the {len(rows)} row{'' if len(rows) == 1 else 's'}"
+    out = []
     for tool in reader.tools:
         scored, crossed = holding("bar", tool), holding("text", tool)
         if tool["role"] != "comparator" or not (scored or crossed):
             continue
-        clause = f"{tool['name']} has a figure on {counted('bar', tool)} {of_rows()}"
+        clause, sources = f"{tool['name']} has a figure on {len(scored)} {of_rows}", [counted("bar", tool), total]
         if len(holding("marker", tool)) != len(scored):
             # The clause takes its closing comma only before the clause on crosses.
-            clause += f", its marker on {counted('marker', tool)} of them" + ("," if crossed else "")
+            clause += f", its marker on {len(holding('marker', tool))} of them" + ("," if crossed else "")
+            sources.append(counted("marker", tool))
         if crossed:
             reasons = dict.fromkeys(value["value"] for row in crossed for value in row["values"] if value["tool"] == tool["id"] and value["kind"] == "text")
-            clause += f" and a cross ({and_list(list(reasons))}) on {counted('text', tool)}"
-        clauses.append(clause)
+            clause += f" and a cross ({and_list(list(reasons))}) on {len(crossed)}"
+            sources.append(counted("text", tool))
+        out.append((2, [f"{clause}."], sources))
     ours = [value for row in holding("marker", reader.released) for value in row["values"]
             if value["tool"] == reader.released["id"] and value["kind"] == "marker"]
     if ours:
         exact = sum(not discordance(value) for value in ours)
-        reader.source(str(exact), reader.chosen["plugins"], PANEL_EXACT_KEY.format(panel=panel["id"], tool=reader.released["id"]))
-        clauses.append(f"{reader.released['name']}'s adjusted F1 is exactly 1 on {exact} {of_rows()}")
-    return f"{sentence}: {'; '.join(clauses)}." if clauses else f"{sentence}."
+        sources = [(str(exact), plugins, PANEL_EXACT_KEY.format(panel=panel["id"], tool=reader.released["id"])), total]
+        out.append((1, [f"{reader.released['name']}'s adjusted F1 is exactly 1 on {exact} {of_rows}."], sources))
+    return out
 
 
-def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
-    """The caption, the alternative text and the note lines drawn inside the image, every number and version
-    from the records; the panel of counts is given its note, which is drawn under it. The caption states the concordance of the released tool only over records whose every
-    adjusted F1 of that tool is exactly 1; over any other it says that the render is a draft of a state that is
-    not shipped."""
+def first_fitting(wordings: list[str], limit: int) -> str:
+    """The first of `wordings` that holds no more than `limit` words, or the last of them."""
+    return next((wording for wording in wordings if len(wording.split()) <= limit), wordings[-1])
+
+
+def fitted_note(reader: Reader, letter: str, candidates: list[tuple[int, list[str], list[tuple[str, dict, str]]]]) -> str:
+    """A panel's note: its letter, then the candidate sentences that fit, in the order given. A candidate is its
+    rank, its wordings from the fullest, and the sources of the numbers it prints that no other text holds. The
+    candidates are taken by rank, the lowest first and equal ranks in the order given, each in its first wording
+    that keeps its sentence within NOTE_SENTENCE_WORDS words and the note within NOTE_WORDS; the letter counts
+    with the first sentence. A candidate with no such wording is left to the caption. The sources of the
+    sentences taken are kept in the note's order, each once."""
+    taken: dict[int, str] = {}
+    words = 1
+    for index in sorted(range(len(candidates)), key=lambda index: candidates[index][0]):
+        for wording in candidates[index][1]:
+            length = len(wording.split())
+            if length + (index == 0) <= NOTE_SENTENCE_WORDS and words + length <= NOTE_WORDS:
+                taken[index], words = wording, words + length
+                break
+    kept: list[tuple[str, str, str]] = []
+    for index in sorted(taken):
+        for text, record, key in candidates[index][2]:
+            if (text, record["file"], key) not in kept:
+                kept.append((reader.source(text, record, key), record["file"], key))
+    return " ".join([f"({letter})", *(taken[index] for index in sorted(taken))])
+
+
+def texts(reader: Reader, panels: list[dict]) -> dict:
+    """The texts of the values file, every number and version from the records: `caption`, `caption_short`,
+    `alt_text`, `panel_notes` and `notes`, the lines drawn inside the image; the panel of counts is given its
+    note, which is drawn under it. The caption states the concordance of the released tool only over records
+    whose every adjusted F1 of that tool is exactly 1; over any other it says that the render is a draft of a
+    state that is not shipped. A panel's note is fitted from the caption's sentences on the panel, short forms
+    of two of them, and what the panel holds as it is drawn; the sentences of the caption on every F1 panel are
+    candidates of the first F1 panel's note."""
     by_id = {panel["id"]: panel for panel in panels}
     released = reader.released["name"]
     comparators = [reader.label(tool) for tool in reader.tools if tool["role"] == "comparator" and tool["id"] in reader.drawn]
     lead = f"{reader.label(reader.released)} against {reader.label(reader.reference)}"
-    if comparators:
-        lead += f", with {and_list(comparators)} as comparator{'' if len(comparators) == 1 else 's'}"
-    caption = [f"**{lead}.**"]
+    compared = f", with {and_list(comparators)} as comparator{'' if len(comparators) == 1 else 's'}" if comparators else ""
+    caption = [f"**{lead}{compared}.**"]
+    candidates: dict[str, list[tuple[int, list[str], list[tuple[str, dict, str]]]]] = {panel["id"]: [] for panel in panels}
+
+    def note(panel_id: str, rank: int, *wordings: str, sources: list[tuple[str, dict, str]] | None = None) -> None:
+        """Add a candidate sentence to a panel's note: its rank and its wordings, the fullest first."""
+        candidates[panel_id].append((rank, list(wordings), sources or []))
+
+    def sentence(clause: str) -> str:
+        """A clause of the caption as a sentence of a note."""
+        return f"{clause[0].upper()}{clause[1:]}."
 
     def marked(panel_id: str) -> list[str]:
         """The comparators with an adjusted marker in a panel."""
@@ -1952,10 +2010,23 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
     adjusted = list(dict.fromkeys(name for panel_id in ("a", "c") if panel_id in by_id for name in marked(panel_id)))
     marker = "a marker is its tool's adjusted F1" if marked("a") else f"the marker is {released}'s adjusted F1"
     pooled = by_id["a"]["groups"][2]["rows"][0]["label"]
-    caption.append(
-        f"(a) Raw F1 per dataset on a log(1 - F1) axis; {marker}, {JOIN_CLAUSE}. {pooled} is the pool "
-        f"of the {pooled.split(' ', 1)[1]} whole-genome datasets, the ClinVar and the population datasets."
-    )
+    scale = "Raw F1 per dataset on a log(1 - F1) axis"
+    pool = f"{pooled} is the pool of the {pooled.split(' ', 1)[1]} whole-genome datasets, the ClinVar and the population datasets."
+    caption.append(f"(a) {scale}; {marker}, {JOIN_CLAUSE}. {pool}")
+    note("a", 0, f"{scale}.")
+    note("a", 0, sentence(f"{marker}, {JOIN_CLAUSE}"))
+    note("a", 0, pool)
+    wall = "Wall time per dataset and architecture"
+    note("b", 0, f"{wall}.")
+    # The wall-time panel tells its architectures apart by fill and its tools by colour: its note says the fill,
+    # and the order of the tools' circles on a row.
+    circles = [row for group in by_id["b"]["groups"] for row in group["rows"]]
+    arches = list(dict.fromkeys(row["label"] for row in circles))
+    if len(arches) == 2:
+        note("b", 1, CIRCLES_SENTENCE.format(filled=arches[0], open=arches[1]))
+    order, counts = circle_order(reader, "b", circles)
+    if order:
+        note("b", 1, order, sources=counts)
     medians, sums = median_lines(by_id["b"])
     statistics = []
     if medians and sums:
@@ -1963,10 +2034,13 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
         # which parts they are, the record's methodology note says.
         clause = methodology_clause(reader)
         gloss = f' (the record\'s methodology note: "{clause}")' if clause else ""
-        statistics.append(f"a {and_list(medians)} line is the median of its runs, any other the sum of the medians of {SUMMED_PARTS}{gloss}")
+        lines = f"a {and_list(medians)} line is the median of its runs, any other the sum of the medians of {SUMMED_PARTS}"
+        statistics.append(f"{lines}{gloss}")
+        note("b", 0, sentence(f"{lines}{gloss}"), sentence(lines))
     runs = runs_clause(reader)
     if runs:
         statistics.append(runs)
+        note("b", 0, sentence(runs))
         # Each number the clause prints, in the clause's order, with the keys it is read under, record by record.
         for number, named in run_groups(reader):
             for tool in named:
@@ -1975,27 +2049,36 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
                     keys.setdefault(file, []).append(key)
                 for file, read in keys.items():
                     reader.source(number, {"file": file}, "; ".join(read))
-    caption.append(f"(b) Wall time per dataset and architecture{': ' if statistics else ''}{'; '.join(statistics)}.")
+    caption.append(f"(b) {wall}{': ' if statistics else ''}{'; '.join(statistics)}.")
     apart = apart_sentences(reader, panels)
     if apart:
-        caption.append(apart)
+        caption += apart
+        note("b", 0, apart[0])
+        note("b", 2, apart[1])
     notes = []
-    covered = None
     if "c" in by_id:
         covered = coverage_sentence(reader)
         whose = "its tool's" if marked("c") else f"{released}'s"
         reading = ["The bar is each tool's per-feature raw F1", f"the marker {whose} adjusted F1", f"{JOIN_CLAUSE}, as in (a)"]
         crossed = next((v for g in by_id["c"]["groups"] for r in g["rows"] for v in r["values"] if v["kind"] == "text"), None)
+        groups = "; ".join(plugin_clauses(reader, by_id["c"]))
+        note("c", 0, f"Raw F1 per plugin: {groups}.", "Raw F1 per plugin.")
+        note("c", 0, f"{reading[0]} and {reading[1]}, as in (a).")
         absent = ""
         if crossed is not None:
             # Every cross of a tool stands for one reason, which the record states per plugin: one source names where.
             engine = crossed["key"].rsplit("engine=", 1)[1].split("]", 1)[0]
             reason = reader.source(crossed["value"], reader.chosen["plugins"], ABSENT_KEY.format(engine=engine))
-            absent = f"; a cross marks a plugin for which the comparator has no counterpart (\"{reason}\")"
+            absent = f"a cross marks a plugin for which the comparator has no counterpart (\"{reason}\")"
+            note("c", 0, sentence(absent))
+        stand_ins = stand_in_sentences(reader)
         caption.append(
-            f"(c) Raw F1 per plugin: {'; '.join(plugin_clauses(reader, by_id['c']))}.{f' {covered}' if covered else ''} "
-            f"{', '.join(reading)}{absent}.{stand_in_sentences(reader)}"
+            f"(c) Raw F1 per plugin: {groups}.{f' {covered}' if covered else ''} "
+            f"{', '.join(reading)}{f'; {absent}' if absent else ''}.{''.join(f' {stated}' for stated in stand_ins)}"
         )
+        candidates["c"] += row_counts(reader, by_id["c"])
+        for stated in stand_ins:
+            note("c", 3, stated)
     if "d" in by_id:
         plugins = reader.chosen["plugins"]
         _, block, where = next(found for found in support_blocks(reader)[0] if found[0]["role"] == "released")
@@ -2005,13 +2088,16 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
         reads = and_list([
             f"{row['label']} {value['value']}" for group in by_id["d"]["groups"] for row in group["rows"] for value in row["values"] if value["kind"] == "bar"
         ])
+        each = "The plugins each tool reads"
         caption.append(
-            f"(d) The plugins each tool reads, of the {supported} that {released} supports: {reads}; plugins {released} does not port are "
-            "not counted and are listed by reason in the README."
+            f"(d) {each}, of the {supported} that {released} supports: {reads}; plugins {released} does not port are "
+            "not counted and are listed by reason on the plugin results page."
         )
-        by_id["d"]["note"] = COUNTS_NOTE.format(
-            supported=supported, plural="" if supported == 1 else "s", listed=listed, released=released, reference=reader.reference["name"],
-        )
+        counted = {"supported": supported, "plural": "" if supported == 1 else "s", "listed": listed, "released": released, "reference": reader.reference["name"]}
+        by_id["d"]["note"] = COUNTS_NOTE.format(**counted)
+        note("d", 0, f"{each}: {reads}.", f"{each}.")
+        note("d", 0, COUNTS_OF.format(**counted))
+        note("d", 0, COUNTS_NOT_PORTED.format(**counted))
     elif reader.chosen["plugins"] is not None:
         caption.append(SUPPORT_LEFT_OUT.format(tools=and_list([tool["name"] for tool in support_blocks(reader)[1]])))
     if "e" in by_id:
@@ -2020,9 +2106,14 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
             if value["tool"] == reader.released["id"] and value["kind"] == "text"
         )
         sentences = genomes_sentences(reader, by_id["e"])
-        following = [sentences["counted"], sentences["sets"], *([sentences["not_exact"]] if sentences["not_exact"] else []), *sentences["absent"]]
-        caption.append(f"(e) {GENOMES_CLAUSE[0].upper()}{GENOMES_CLAUSE[1:]}: {label}. {' '.join(following)}")
-    statements = []
+        exact_caches = f"{GENOMES_CLAUSE[0].upper()}{GENOMES_CLAUSE[1:]}"
+        following = [sentences["counted"], sentences["sets"], *([sentences["not_exact"]] if sentences["not_exact"] else [])]
+        caption.append(f"(e) {exact_caches}: {label}. {' '.join([*following, *sentences['absent']])}")
+        note("e", 0, f"{exact_caches}: {label}.", f"{exact_caches}.")
+        for stated in following:
+            note("e", 0, stated)
+        for stated in sentences["absent"]:
+            note("e", 1, stated)
     if "c" in by_id:
         plugins = reader.chosen["plugins"]
         held: dict[str, list[str]] = {}
@@ -2031,19 +2122,18 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
         doubled = [f"{plugin} is scored under {and_list(names)}" for plugin, names in held.items() if len(names) > 1]
         if doubled:
             rows = sum(len(group["rows"]) for group in by_id["c"]["groups"] if group["label"] != CUSTOM_GROUP[1])
-            sentence = NAMES_SENTENCE.format(
+            stated = NAMES_SENTENCE.format(
                 rows=rows, names=len(reader.row_names), plugins=len(held), plural="" if len(held) == 1 else "s", doubled=and_list(doubled),
             )
-            statements.append(reader.source(sentence, plugins, "rows: plugin"))
+            caption.append(reader.source(stated, plugins, "rows: plugin"))
         if reader.uneven:
             listed = [f"{label} ({', '.join(f'{name} {number}' for name, number in sets.items())})" for label, sets, _ in reader.uneven]
-            sentence = UNEVEN_SENTENCE.format(count=len(listed), plural="" if len(listed) == 1 else "s", rows=and_list(listed))
-            statements.append(reader.source(sentence, plugins, UNEVEN_KEY))
+            stated = UNEVEN_SENTENCE.format(count=len(listed), plural="" if len(listed) == 1 else "s", rows=and_list(listed))
+            caption.append(reader.source(stated, plugins, UNEVEN_KEY))
             # Each number of sets the sentence prints, in the sentence's order, with the entries it counts.
             for _, sets, keys in reader.uneven:
                 for name, number in sets.items():
                     reader.source(str(number), plugins, keys[name])
-    caption += statements
     caption.append(PLACE_SENTENCE)
     caption.append(AGREE_SENTENCE)
     # A draft is not drawn from one release's final records: what a record's note says of a comparator's adjusted
@@ -2064,36 +2154,42 @@ def texts(reader: Reader, panels: list[dict]) -> tuple[str, str, list[str]]:
         for value in row["values"] if value["kind"] == "marker" and value["tool"] == reader.released["id"]
     ]
     shipped = all(matched == reference == engine for matched, reference, engine in (value["counts"] for value in ours))
+    # What the caption says of every F1 panel stands in the note of the first of them, where it fits.
+    first_f1 = next(panel["id"] for panel in panels if PANEL_AXES[panel["id"]] == "f1")
+    note(first_f1, 1, PLACE_SENTENCE)
     if ours:
         exact = sum(not discordance(value) for value in ours)
-        sentence = exact_sentence(exact, len(ours), released)
         whose = {"file": " and ".join(dict.fromkeys(value["record"] for value in ours))}
-        statements.append(reader.source(sentence, whose, EXACT_KEY.format(released=released)))
-        caption.append(sentence)
+        caption.append(reader.source(exact_sentence(exact, len(ours), released), whose, EXACT_KEY.format(released=released)))
+        note(first_f1, 1, exact_sentence(exact, len(ours), released, EXACT_NOTE))
+    note(first_f1, 2, AGREE_SENTENCE)
     caption.append(CONCORDANCE_SENTENCE if shipped else UNSHIPPED_SENTENCE.format(released=released))
     caption.append(RECORDS_SENTENCE)
 
     against = f"{and_list([reader.label(reader.released), *comparators])} against {reader.label(reader.reference)}"
-    # The sentences on a reference whose wall time stands at another version follow the wall-time panel's part, as in the caption.
-    sentences = " ".join(
-        f"({panel['id']}) {alt_sentence(reader, panel)}{f' {apart}' if apart and PANEL_AXES[panel['id']] == 'seconds' else ''}" for panel in panels
-    )
-    first = plugin_split(by_id)
-    if "c" in by_id and 0 < first < len(by_id["c"]["groups"]):
-        # Read without the image, the alternative text alone says that the plugin panel runs over both columns.
-        clause = CONTINUES_SENTENCE.format(group=by_id["c"]["groups"][first]["label"])
-        statements.append(reader.source(clause, reader.chosen["plugins"], CONTINUES_KEY))
-    alt = f"{COUNT_WORDS[len(panels)]} comparing {against}. {' '.join([sentences, AGREE_SENTENCE, *([covered] if covered else []), *statements])}"
+    compares = f"{COUNT_WORDS[len(panels)]} comparing {against}"
+    alts = [f"{compares}: {and_list([ALT_CLAUSES[panel['id']] for panel in panels])}.", f"{compares}."]
+    shorts = [f"{lead}{compared}.", f"{lead}."]
     caption_text = " ".join(caption)
     if reader.draft:
-        caption_text, alt, notes = f"{DRAFT_LINE} {caption_text}", f"{DRAFT_LINE} {alt}", [DRAFT_LINE, *notes]
-    return caption_text, alt, notes
+        # A draft opens each text with its mark: the caption with the line drawn inside the image, and a text of
+        # one sentence with that line as a clause, after which a second colon would open the panels' list.
+        caption_text, notes = f"{DRAFT_LINE} {caption_text}", [DRAFT_LINE, *notes]
+        alts = [f"{DRAFT_CLAUSE}: {compares[0].lower()}{compares[1:]}."]
+        shorts = [f"{DRAFT_CLAUSE}: {short}" for short in shorts]
+    return {
+        "alt_text": first_fitting(alts, ALT_WORDS),
+        "caption_short": first_fitting(shorts, CAPTION_SHORT_WORDS),
+        "caption": caption_text,
+        "panel_notes": [fitted_note(reader, panel["id"], candidates[panel["id"]]) for panel in panels],
+        "notes": notes,
+    }
 
 
 def build_values(tools: list[dict], chosen: dict, draft: bool) -> tuple[dict, list[str]]:
     """The values document and the notes to print: every plotted number with its record and key, each tool's
-    name and version, the caption, the alternative text, the note lines and the record keys of what the texts
-    state beyond the plotted numbers."""
+    name and version, the caption and its short form, the alternative text, each panel's note, the note lines
+    and the record keys of what the texts state beyond the plotted numbers."""
     reader = Reader(tools, chosen, draft)
     read_versions(reader)
     check_one_configuration(reader)
@@ -2113,7 +2209,7 @@ def build_values(tools: list[dict], chosen: dict, draft: bool) -> tuple[dict, li
     for tool in tools:
         if tool["id"] in reader.drawn and tool["id"] not in reader.versions:
             fail(f"no record states a version of {tool['name']}; every mark names its tool's version")
-    caption, alt, notes = texts(reader, panels)
+    written = texts(reader, panels)
     entries = []
     for tool in tools:
         if tool["id"] not in reader.drawn:
@@ -2125,9 +2221,11 @@ def build_values(tools: list[dict], chosen: dict, draft: bool) -> tuple[dict, li
     document = {
         "image": IMAGE,
         "canvas": {"width_px": CANVAS[0], "height_px": CANVAS[1]},
-        "alt_text": alt,
-        "caption": caption,
-        "notes": notes,
+        "alt_text": written["alt_text"],
+        "caption_short": written["caption_short"],
+        "caption": written["caption"],
+        "panel_notes": written["panel_notes"],
+        "notes": written["notes"],
         "sources": reader.sources,
         "tools": entries,
         "records": [{"file": record["file"], "sha256": record["sha256"]} for record in chosen["read"]],
@@ -3284,7 +3382,7 @@ def draw(document: dict, tools: list[dict], png: Path, digest: str) -> None:
         dataset_lines = lines_of(panels["a"]["groups"])
         panel_note = panels["d"].get("note") if "d" in panels else None
 
-        # The plugin panel is split by the panels alone, as the alternative text says where it continues.
+        # The plugin panel is split by the panels alone.
         first = plugin_split(panels)
         parts = (plugin_groups[:first], plugin_groups[first:])
         columns = column_widths(sheet, width - 2 * MARGIN, parts)
