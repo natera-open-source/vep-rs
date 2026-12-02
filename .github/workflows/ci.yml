@@ -484,6 +484,7 @@ jobs:
           check scripts/release/test_build_start.sh 28
           check scripts/release/test_train_profile.sh 118
           check scripts/test_check_api_docs.sh 20
+          check scripts/test_check_advisory_reachability.sh 22
 
   # A `cargo audit` advisory is a failure only when the advisory's crate is
   # reachable from the `vep` binary; scripts/check_advisory_reachability.sh makes
