@@ -370,7 +370,7 @@ jobs:
             "scripts/ci/test_admission.py 560"
             "scripts/ci/test_changelog_entries.py 37"
             "scripts/docs/test_contributor_guide.py 20"
-            "scripts/bioconda/test_recipe.py 24"
+            "scripts/bioconda/test_recipe.py 25"
             "scripts/test_check_public_interface.py 34"
           )
           fail=0
