@@ -187,7 +187,11 @@ impl BuiltinPlugin for AncestralAllelePlugin {
         Ok(())
     }
 
-    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn run_chunk(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
         let Some(source) = &self.source else {
             return Ok(());
         };
@@ -199,6 +203,10 @@ impl BuiltinPlugin for AncestralAllelePlugin {
             variant.set_plugin_value(FIELD.to_string(), value, false, self.feature_types());
         }
         Ok(())
+    }
+
+    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+        crate::traits::run_chunk_in_parallel(self, variants)
     }
 
     fn run(
@@ -256,6 +264,32 @@ mod tests {
             .run_batch(std::slice::from_mut(&mut variant))
             .unwrap();
         variant.plugin_data.get(FIELD).cloned()
+    }
+
+    /// A batch run side by side on a pool gives each variant the allele a
+    /// batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_writes_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = plugin(&write_fasta(dir.path()));
+        let one = |i: usize| {
+            let position = 1 + (i % 10) as u64;
+            variant("21", position, position, b"A", b"G")
+        };
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| plugin.run_batch(&mut variants)).unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            assert_eq!(
+                written.plugin_data.get(FIELD).cloned(),
+                aa(&plugin, one(i)),
+                "variant {i}"
+            );
+        }
+        assert_eq!(variants[0].plugin_data[FIELD], "A");
     }
 
     #[test]

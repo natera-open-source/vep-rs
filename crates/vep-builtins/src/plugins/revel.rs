@@ -467,6 +467,18 @@ impl BuiltinPlugin for RevelPlugin {
         // each a seek and a block inflated on its own. A structural variant's
         // alleles are class words no single-base row matches, so its span,
         // which can cover megabases of rows, is left out.
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants
+                    .iter()
+                    .filter(|v| !v.is_structural)
+                    .map(|v| (table_contig(v, self.assembly), v.start, v.end, v)),
+                Some(self.layout.reference),
+                self.layout.alternate,
+                None,
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
             .filter(|v| !v.is_structural)
@@ -478,21 +490,33 @@ impl BuiltinPlugin for RevelPlugin {
         Ok(Some(PrefetchData::new(store.query_batch(&regions)?)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
         if batch.is_empty() {
             return Ok(());
         }
-        let mut failure = None;
-        for variant in variants.iter_mut().filter(|v| !v.is_structural) {
-            // The records come first: most variants of a genome-wide input lie
-            // outside the file's coding positions and are done at the lookup,
-            // before any of their rows is read.
-            let records = self.candidate_records(&batch, variant);
+        let mut first_failure = None;
+        for variant in variants.iter_mut() {
+            if variant.is_structural {
+                continue;
+            }
+            if !variant
+                .transcript_consequences
+                .iter()
+                .any(Self::is_missense)
+            {
+                continue;
+            }
+            let records = self.candidate_records(batch, variant);
             if records.is_empty() {
                 continue;
             }
@@ -507,9 +531,6 @@ impl BuiltinPlugin for RevelPlugin {
                     Ok(Some(score)) => {
                         tc.plugin_data
                             .insert(FIELD.to_string(), score.text.to_string());
-                        // A later plugin's value replaces an earlier one under
-                        // the same key (OutputFactory.pm:2239-2240), its mark
-                        // too.
                         tc.plugin_empty_strings.retain(|key| key != FIELD);
                         if score.empty_string {
                             tc.plugin_empty_strings.push(FIELD.to_string());
@@ -517,15 +538,20 @@ impl BuiltinPlugin for RevelPlugin {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        failure.get_or_insert(error);
+                        first_failure.get_or_insert(error);
                     }
                 }
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        first_failure.map_or(Ok(()), Err)
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     /// Each output line's `run` walks the span's records and dies on its own
@@ -1473,6 +1499,51 @@ mod tests {
         assert_eq!(fields(&variants[0]), [None]);
         assert_eq!(fields(&variants[1]), [Some("0.311")]);
         assert_eq!(fields(&variants[2]), [Some("0.500"), None]);
+    }
+
+    /// A batch annotated side by side reports the failure of its first failing
+    /// variant in input order, as the serial walk does, and writes every other
+    /// row.
+    #[test]
+    fn a_batch_side_by_side_reports_its_first_failure_in_input_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = grch38_fixture(
+            dir.path(),
+            "revel.tsv.gz",
+            &[
+                REVEL_HEADER,
+                "21\t100200\t500600\tA",
+                "21\t100200\t500600\tA\tG\tQ\tH\t0.742\tENST00000400001",
+                "21\t100300\t500700\tA\tG\tQ\tH\t0.311\tENST00000400002",
+                "21\t100400\t500800\tA",
+                "21\t100400\t500800\tA\tG\tQ\tH\t0.600\tENST00000400004",
+            ],
+        );
+        let plugin = loaded(Assembly::Grch38, &[&format!("file={path}")]);
+        let at = |pos: u64, transcript: &str| {
+            let mut v = variant("21", pos, b"A", b"G");
+            v.transcript_consequences
+                .push(missense_row(transcript, "Q/H"));
+            v
+        };
+        let mut variants: Vec<InputVariant> =
+            (0..300).map(|_| at(500700, "ENST00000400002")).collect();
+        variants[150] = at(500800, "ENST00000400004");
+        variants[299] = at(500600, "ENST00000400001");
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let message = pool.install(|| failed_batch(&plugin, &mut variants));
+        assert!(message.contains("21:500800"), "{message}");
+        for (i, v) in variants.iter().enumerate() {
+            let want = if i == 150 || i == 299 {
+                None
+            } else {
+                Some("0.311")
+            };
+            assert_eq!(fields(v), [want], "variant {i}");
+        }
     }
 
     /// `REVEL.pm:193` and `:197` return at the first full match, so a record

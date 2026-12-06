@@ -479,6 +479,18 @@ impl BuiltinPlugin for AlphaMissensePlugin {
         // regions, each a seek and a block inflated on its own. A structural
         // variant's alleles are class words no single-base row matches, so its
         // span, which can cover megabases of rows, is left out.
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants.iter().filter(|v| !v.is_structural).map(|v| {
+                    let (start, end) = Self::window(v);
+                    (table_contig(v, self.assembly), start, end, v)
+                }),
+                Some(REF_COL),
+                ALT_COL,
+                None,
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
             .filter(|v| !v.is_structural)
@@ -493,20 +505,32 @@ impl BuiltinPlugin for AlphaMissensePlugin {
         Ok(Some(PrefetchData::new(store.query_batch(&regions)?)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
         if batch.is_empty() {
             return Ok(());
         }
-        for variant in variants.iter_mut().filter(|v| !v.is_structural) {
-            // The records come first: most variants of a genome-wide input lie
-            // outside the file's coding positions and are done at the lookup,
-            // before any of their rows is read.
-            let records = self.matching_records(&batch, variant);
+        for variant in variants.iter_mut() {
+            if variant.is_structural {
+                continue;
+            }
+            if !variant
+                .transcript_consequences
+                .iter()
+                .any(|row| self.annotates_row(row) && Self::is_missense(row))
+            {
+                continue;
+            }
+            let records = self.matching_records(batch, variant);
             if records.is_empty() {
                 continue;
             }
@@ -517,13 +541,8 @@ impl BuiltinPlugin for AlphaMissensePlugin {
                 let Some(record) = self.matching_record(&records, row) else {
                     continue;
                 };
-                // Every selected column is a key of the row's result
-                // (AlphaMissense.pm:279): the `split /\t/` of `:290` drops the
-                // trailing empty cells, so a cell past the row's last filled
-                // one is the undefined value, the empty value here, and an
-                // empty cell before a filled one the empty string, named in
-                // the row's `plugin_empty_strings`.
                 let present = split_field_count(&record.columns);
+                row.plugin_data.reserve(self.selected.len());
                 for (name, column) in &self.selected {
                     let cell = record.columns.get(*column).filter(|_| *column < present);
                     row.plugin_data
@@ -536,6 +555,14 @@ impl BuiltinPlugin for AlphaMissensePlugin {
             }
         }
         Ok(())
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
@@ -1067,6 +1094,47 @@ mod tests {
                     assert_eq!(written, own_prediction(alt), "table {name}, allele {alt}");
                 }
             }
+        }
+    }
+
+    /// A batch annotated side by side on a pool gives each variant the fields
+    /// a batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_writes_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [
+            "chr21\t13610388\tA\tC\thg38\tQ86YR6\tENST00000299443.5\tM54L\t0.1079\tlikely_benign",
+            "chr21\t13610388\tA\tT\thg38\tQ86YR6\tENST00000299443.5\tM54L\t0.9000\tlikely_pathogenic",
+        ];
+        let plugin = loaded(&[format!("file={}", fixture(dir.path(), "am.tsv.gz", &rows))]);
+        let alts = ["C", "T", "G"];
+        let allele = |alt: &str| {
+            let mut v = snv(13610388, b"A", alt.as_bytes());
+            v.transcript_consequences.push(row(
+                "ENST00000299443",
+                Consequence::MissenseVariant,
+                "M/L",
+            ));
+            v
+        };
+        let mut variants: Vec<InputVariant> = (0..300).map(|i| allele(alts[i % 3])).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| plugin.run_batch(&mut variants)).unwrap();
+        for (i, variant) in variants.iter().enumerate() {
+            let written: Vec<Vec<String>> = variant
+                .transcript_consequences
+                .iter()
+                .map(|tc| {
+                    tc.plugin_data
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}"))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(written, fields(&plugin, allele(alts[i % 3])), "variant {i}");
         }
     }
 

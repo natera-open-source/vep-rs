@@ -1139,6 +1139,28 @@ impl BuiltinPlugin for MaxEntScanPlugin {
         self.reference_fasta = fasta;
     }
 
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn run_chunk(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+        let (Some(tables), Some(fasta)) = (self.tables.as_ref(), self.reference_fasta.as_ref())
+        else {
+            return Ok(());
+        };
+        let mut ncss_cache = NcssCache::new();
+        let mut first_death: Option<Died> = None;
+        for variant in variants.iter_mut() {
+            if let Some(died) = self.annotate_variant(tables, fasta, &mut ncss_cache, variant) {
+                first_death.get_or_insert(died);
+            }
+        }
+        match first_death {
+            Some(died) => Err(PluginError::Run(format!("{NAME}: {died}"))),
+            None => Ok(()),
+        }
+    }
+
     /// `run` (MaxEntScan.pm:221-254) over the batch: one reference window per
     /// variant, the sliding-window fields once per variant and strand, the
     /// nearest-site fields once per transcript and ordinal, the canonical-window
@@ -1147,84 +1169,110 @@ impl BuiltinPlugin for MaxEntScanPlugin {
     /// drops the result of a call that died (OutputFactory.pm:2234-2253); every
     /// other row is written, and the first failure is the batch's.
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
-        let (Some(tables), Some(fasta)) = (self.tables.as_ref(), self.reference_fasta.as_ref())
-        else {
-            return Ok(());
-        };
-        let mut ncss_cache: NcssCache = HashMap::new();
+        crate::traits::run_chunk_in_parallel(self, variants)
+    }
+}
+
+impl MaxEntScanPlugin {
+    fn annotate_variant(
+        &self,
+        tables: &Tables,
+        fasta: &vep_fasta::IndexedFasta,
+        ncss_cache: &mut NcssCache,
+        variant: &mut InputVariant,
+    ) -> Option<Died> {
         let mut first_death: Option<Died> = None;
-        for variant in variants.iter_mut() {
-            // The plugin declares `VariationFeature` rows alone (`variant_feature_types`,
-            // BaseVepPlugin.pm:100), so Ensembl VEP never runs it on a structural variant.
-            if variant.is_structural
-                || !variant
-                    .transcript_consequences
-                    .iter()
-                    .any(|tc| self.annotates_row(tc))
-            {
-                continue;
+        // The plugin declares `VariationFeature` rows alone (`variant_feature_types`,
+        // BaseVepPlugin.pm:100), so Ensembl VEP never runs it on a structural variant.
+        if variant.is_structural
+            || !variant
+                .transcript_consequences
+                .iter()
+                .any(|tc| self.annotates_row(tc))
+        {
+            return None;
+        }
+        // In default mode (canonical MES only), non-SNVs and SNVs that overlap
+        // no intron's donor/acceptor window produce no fields; skip FASTA and
+        // feature_seq allocations completely for those ~90% of variants.
+        if !self.swa && !self.ncss {
+            if variant.start != variant.end {
+                return None;
             }
-            let chr_start = variant
-                .start
-                .min(variant.end)
-                .saturating_sub(WINDOW_FLANK)
-                .max(1);
-            let chr_end = variant.start.max(variant.end) + WINDOW_FLANK;
-            let Some(bases) = fasta
-                .sequence(&variant.chr, chr_start, chr_end)
-                .or_else(|| {
-                    let length = fasta.sequence_length(&variant.chr)?;
-                    fasta.sequence(&variant.chr, chr_start, chr_end.min(length))
-                })
-            else {
-                continue;
-            };
-            let window = Window {
-                chr_start: chr_start as i64,
-                bases,
-            };
-            let feature_seqs = [
-                Self::feature_seq(variant, 1),
-                Self::feature_seq(variant, -1),
-            ];
-            let mut swa_cache: [Option<Result<Fields, Died>>; 2] = [None, None];
-            for tc_idx in 0..variant.transcript_consequences.len() {
-                let tc = &variant.transcript_consequences[tc_idx];
+            let (vf_start, vf_end) = (variant.start as i64, variant.end as i64);
+            let any_hit = variant.transcript_consequences.iter().any(|tc| {
                 if !self.annotates_row(tc) {
-                    continue;
+                    return false;
                 }
-                let Some(ctx) = tc.loftee_ctx.as_deref() else {
-                    continue;
+                let Some(ctx) = tc.loftee_context() else {
+                    return false;
                 };
-                let side = usize::from(ctx.strand < 0);
-                let row = Row {
-                    tables,
-                    fasta,
-                    window: &window,
-                    variant,
-                    strand: ctx.strand,
-                    feature_seq: &feature_seqs[side],
-                    verbose: self.verbose,
-                };
-                let fields =
-                    match self.row_fields(&row, tc, ctx, &mut swa_cache[side], &mut ncss_cache) {
-                        Ok(fields) => fields,
-                        Err(died) => {
-                            first_death.get_or_insert(died);
-                            continue;
-                        }
-                    };
-                let row = &mut variant.transcript_consequences[tc_idx];
-                row.plugin_data.reserve(fields.len());
-                for (key, value) in fields {
-                    row.set_plugin_value(key.to_string(), value, false);
-                }
+                ctx.introns.iter().any(|intron| {
+                    if intron.start > intron.end {
+                        return false;
+                    }
+                    let donor = donor_of_intron(intron, ctx.strand);
+                    let acceptor = acceptor_of_intron(intron, ctx.strand);
+                    overlap(vf_start, vf_end, donor.0, donor.1)
+                        || overlap(vf_start, vf_end, acceptor.0, acceptor.1)
+                })
+            });
+            if !any_hit {
+                return None;
             }
         }
-        match first_death {
-            Some(died) => Err(PluginError::Run(format!("{NAME}: {died}"))),
-            None => Ok(()),
+        let chr_start = variant
+            .start
+            .min(variant.end)
+            .saturating_sub(WINDOW_FLANK)
+            .max(1);
+        let chr_end = variant.start.max(variant.end) + WINDOW_FLANK;
+        let bases = fasta
+            .sequence(&variant.chr, chr_start, chr_end)
+            .or_else(|| {
+                let length = fasta.sequence_length(&variant.chr)?;
+                fasta.sequence(&variant.chr, chr_start, chr_end.min(length))
+            })?;
+        let window = Window {
+            chr_start: chr_start as i64,
+            bases,
+        };
+        let mut feature_seqs: [Option<Vec<u8>>; 2] = [None, None];
+        let mut swa_cache: [Option<Result<Fields, Died>>; 2] = [None, None];
+        for tc_idx in 0..variant.transcript_consequences.len() {
+            let tc = &variant.transcript_consequences[tc_idx];
+            if !self.annotates_row(tc) {
+                continue;
+            }
+            let Some(ctx) = tc.loftee_context() else {
+                continue;
+            };
+            let side = usize::from(ctx.strand < 0);
+            let feature_seq =
+                feature_seqs[side].get_or_insert_with(|| Self::feature_seq(variant, ctx.strand));
+            let row = Row {
+                tables,
+                fasta,
+                window: &window,
+                variant,
+                strand: ctx.strand,
+                feature_seq,
+                verbose: self.verbose,
+            };
+            let fields = match self.row_fields(&row, tc, ctx, &mut swa_cache[side], ncss_cache) {
+                Ok(fields) => fields,
+                Err(died) => {
+                    first_death.get_or_insert(died);
+                    continue;
+                }
+            };
+            let row = &mut variant.transcript_consequences[tc_idx];
+            row.plugin_data.reserve(fields.len());
+            for (key, value) in fields {
+                row.set_plugin_value(key.to_string(), value, false);
+            }
         }
+        first_death
     }
 }
 
@@ -1407,7 +1455,7 @@ mod tests {
         v
     }
 
-    fn annotate(p: &MaxEntScanPlugin, mut v: InputVariant) -> IndexMap<String, String> {
+    fn annotate(p: &MaxEntScanPlugin, mut v: InputVariant) -> vep_core::variant::PluginData {
         p.run_batch(std::slice::from_mut(&mut v)).unwrap();
         v.transcript_consequences.remove(0).plugin_data
     }
@@ -1949,7 +1997,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let fields = |out: &IndexMap<String, String>| {
+        let fields = |out: &vep_core::variant::PluginData| {
             [
                 "MaxEntScan_ref",
                 "MaxEntScan_alt",
@@ -2200,7 +2248,7 @@ mod tests {
         let mut p = plugin(&["verbose"]);
         let (fa, ctx) = forward_layout(dir.path());
         p.set_reference_fasta(Some(fa));
-        let mes = |out: &IndexMap<String, String>| {
+        let mes = |out: &vep_core::variant::PluginData| {
             [
                 "MaxEntScan_ref_seq",
                 "MaxEntScan_alt_seq",
@@ -2333,7 +2381,7 @@ mod tests {
     fn short_intron_windows_score_only_within_three_bases_of_the_intron() {
         let dir = tempfile::tempdir().unwrap();
         let mes_seq_len =
-            |out: &IndexMap<String, String>| out.get("MaxEntScan_ref_seq").map(String::len);
+            |out: &vep_core::variant::PluginData| out.get("MaxEntScan_ref_seq").map(String::len);
         // Forward strand: a two-base intron 201-202 and a 20-base intron 301-320.
         let mut p = plugin(&["verbose"]);
         let fa = fasta(dir.path(), "23", 400, &[]);
@@ -2483,13 +2531,47 @@ mod tests {
         assert_eq!(field("MES-SWA_acceptor_diff"), "3.031");
     }
 
+    /// A batch scored side by side on a pool, each thread with its own NCSS
+    /// cache, writes each variant's fields as a batch of that variant alone
+    /// writes them.
+    #[test]
+    fn a_batch_side_by_side_writes_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = plugin(&["SWA", "NCSS"]);
+        let (fa, ctx) = forward_layout(dir.path());
+        p.set_reference_fasta(Some(fa));
+        let one = |i: usize| match i % 4 {
+            0 => variant("21", 123, 123, b"G", b"A", row(&ctx, Some("1/3"), None)),
+            1 => variant("21", 125, 125, b"T", b"C", row(&ctx, None, Some("1/2"))),
+            2 => variant("21", 221, 221, b"G", b"A", row(&ctx, Some("2/3"), None)),
+            _ => variant("21", 275, 275, b"A", b"C", row(&ctx, None, Some("2/2"))),
+        };
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| p.run_batch(&mut variants))
+            .unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            assert_eq!(
+                written.transcript_consequences[0].plugin_data,
+                annotate(&p, one(i)),
+                "variant {i}"
+            );
+        }
+        assert!(variants[2].transcript_consequences[0]
+            .plugin_data
+            .contains_key("MES-NCSS_upstream_acceptor"));
+    }
+
     #[test]
     fn ncss_from_intron_number_and_from_exon_number() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = plugin(&["NCSS", "verbose"]);
         let (fa, ctx) = forward_layout(dir.path());
         p.set_reference_fasta(Some(fa));
-        let ncss = |out: &IndexMap<String, String>| -> Vec<(String, String)> {
+        let ncss = |out: &vep_core::variant::PluginData| -> Vec<(String, String)> {
             out.iter()
                 .filter(|(k, _)| k.starts_with("MES-NCSS_") && !k.ends_with("_seq"))
                 .map(|(k, v)| (k.clone(), format!("{v} {}", out[&format!("{k}_seq")])))

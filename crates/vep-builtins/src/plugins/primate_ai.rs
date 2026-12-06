@@ -312,6 +312,21 @@ impl BuiltinPlugin for PrimateAiPlugin {
         let Some(store) = &self.store else {
             return Ok(None);
         };
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants
+                    .iter()
+                    .filter(|v| self.annotates_variant(v) && Self::scorable_alt(v).is_some())
+                    .map(|v| {
+                        let (start, end) = Self::span(v);
+                        (table_contig(v, self.assembly), start, end, v)
+                    }),
+                None,
+                self.alt_col,
+                Some(self.score_col),
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
             .filter(|v| self.annotates_variant(v) && Self::scorable_alt(v).is_some())
@@ -326,29 +341,34 @@ impl BuiltinPlugin for PrimateAiPlugin {
         Ok(Some(PrefetchData::new(store.query_batch(&regions)?)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
         if batch.is_empty() {
             return Ok(());
         }
-        let mut failure = None;
-        for variant in variants.iter_mut().filter(|v| self.annotates_variant(v)) {
+        let mut first_error = None;
+        for variant in variants.iter_mut() {
+            if !self.annotates_variant(variant) {
+                continue;
+            }
             let Some(alt) = Self::scorable_alt(variant) else {
                 continue;
             };
             let (start, end) = Self::span(variant);
             match self.first_score(
-                batch.lookup(table_contig(variant, self.assembly), start, end),
+                batch.lookup_iter(table_contig(variant, self.assembly), start, end),
                 (start, end),
                 alt,
             ) {
-                // An empty score `first_score` returns is a cell with a filled
-                // cell after it, Ensembl VEP's empty string (`PrimateAI.pm:196`,
-                // `:204-207`), which the record names.
                 Ok(Some(score)) => {
                     variant.set_plugin_value(
                         FIELD.to_string(),
@@ -359,14 +379,19 @@ impl BuiltinPlugin for PrimateAiPlugin {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    failure.get_or_insert(error);
+                    first_error.get_or_insert(error);
                 }
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
@@ -563,6 +588,42 @@ mod tests {
             Some("0.3333".to_string())
         );
         assert_eq!(score(&plugin, snv(5030001, b"A", b"G")), None);
+    }
+
+    /// A batch scored side by side on a pool gives each variant the score a
+    /// batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_scores_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = "#chr\tpos\tprimateDL_score\tUCSC_gene\talt\tref";
+        let rows = [
+            "chr21\t5030000\t0.1111\tNM_1.1\tC\tA",
+            "chr21\t5030000\t0.2222\tNM_1.1\tG\tA",
+            "chr21\t5030000\t0.3333\tNM_1.1\tT\tA",
+        ];
+        let plugin = loaded(&fixture(
+            dir.path(),
+            "pool_synthetic.tsv.bgz",
+            header,
+            &rows,
+        ));
+        let alts: [&[u8]; 4] = [b"C", b"G", b"T", b"A"];
+        let one = |i: usize| snv(5030000, b"A", alts[i % 4]);
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| plugin.run_batch(&mut variants))
+            .unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            assert_eq!(
+                written.plugin_data.get(FIELD).cloned(),
+                score(&plugin, one(i)),
+                "variant {i}"
+            );
+        }
+        assert_eq!(variants[1].plugin_data[FIELD], "0.2222");
     }
 
     /// `PrimateAI.pm:134-138`: no `#chr` line, or a required name missing from

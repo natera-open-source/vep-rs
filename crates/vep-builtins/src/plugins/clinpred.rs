@@ -215,6 +215,24 @@ impl BuiltinPlugin for ClinPredPlugin {
         let Some(store) = &self.store else {
             return Ok(None);
         };
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants
+                    .iter()
+                    .filter(|v| {
+                        self.annotates_variant(v)
+                            && Self::scorable_alt(v).is_some()
+                            && v.transcript_consequences
+                                .iter()
+                                .any(|tc| self.scores_row(tc))
+                    })
+                    .map(|v| (table_contig(v, self.assembly), v.start, v.start, v)),
+                None,
+                ALT_COL,
+                None,
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
             .filter(|v| {
@@ -232,37 +250,40 @@ impl BuiltinPlugin for ClinPredPlugin {
         Ok(Some(PrefetchData::new(store.query_batch(&regions)?)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
         if batch.is_empty() {
             return Ok(());
         }
-        for variant in variants.iter_mut().filter(|v| self.annotates_variant(v)) {
+        for variant in variants.iter_mut() {
+            if !self.annotates_variant(variant) {
+                continue;
+            }
             let Some(alt) = Self::scorable_alt(variant) else {
                 continue;
             };
             let position = variant.start;
             let Some(cell) = Self::matching_score(
-                batch.lookup(table_contig(variant, self.assembly), position, position),
+                batch.lookup_iter(table_contig(variant, self.assembly), position, position),
                 position,
                 alt,
             ) else {
                 continue;
             };
-            // A matched row lacking its score cell scores as Ensembl VEP's
-            // undefined value, an unmarked empty value here; a present empty
-            // cell is its empty string, which the row names (`ClinPred.pm:127`).
             let is_empty_string = cell.as_ref().is_some_and(String::is_empty);
             let score = cell.unwrap_or_default();
             for tc in variant.transcript_consequences.iter_mut() {
                 if self.scores_row(tc) {
                     tc.plugin_data.insert(FIELD.to_string(), score.clone());
-                    // A later plugin's value replaces an earlier one under the
-                    // same key (OutputFactory.pm:2239-2240), its mark too.
                     tc.plugin_empty_strings.retain(|key| key != FIELD);
                     if is_empty_string {
                         tc.plugin_empty_strings.push(FIELD.to_string());
@@ -271,6 +292,14 @@ impl BuiltinPlugin for ClinPredPlugin {
             }
         }
         Ok(())
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
@@ -573,6 +602,46 @@ mod tests {
         );
         assert_eq!(scores(&plugin, snv(5030000, b"A", b"A", &gate)), [None]);
         assert_eq!(scores(&plugin, snv(5030001, b"A", b"G", &gate)), [None]);
+    }
+
+    /// A batch scored side by side on a pool gives each variant the score a
+    /// batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_scores_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(
+            dir.path(),
+            "pool_synthetic.tsv.gz",
+            "#Chromosome\tPosition\tReference\tAlternate\tScore",
+            &[
+                "21\t5030000\tA\tC\t0.111111",
+                "21\t5030000\tA\tG\t0.222222",
+                "21\t5030000\tA\tT\t0.333333",
+            ],
+        );
+        let plugin = loaded(&[format!("file={path}")]);
+        let gate = [Consequence::MissenseVariant];
+        let alts: [&[u8]; 4] = [b"C", b"G", b"T", b"A"];
+        let one = |i: usize| snv(5030000, b"A", alts[i % 4], &gate);
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| plugin.run_batch(&mut variants))
+            .unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            let got: Vec<Option<String>> = written
+                .transcript_consequences
+                .iter()
+                .map(|tc| tc.plugin_data.get(FIELD).cloned())
+                .collect();
+            assert_eq!(got, scores(&plugin, one(i)), "variant {i}");
+        }
+        assert_eq!(
+            variants[2].transcript_consequences[0].plugin_data[FIELD],
+            "0.333333"
+        );
     }
 
     /// The commented first line of the prepared file (`ClinPred.pm:41`) is a

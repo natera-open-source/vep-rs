@@ -312,6 +312,18 @@ impl BuiltinPlugin for DbscSnvPlugin {
         let Some(store) = &self.store else {
             return Ok(None);
         };
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants
+                    .iter()
+                    .filter(|v| self.annotates_variant(v) && v.start == v.end)
+                    .map(|v| (table_contig(v, self.assembly), v.start, v.end, v)),
+                None,
+                self.alt_col,
+                None,
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         // Only a single-base substitution is annotated, so only those are read.
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
@@ -325,21 +337,31 @@ impl BuiltinPlugin for DbscSnvPlugin {
         Ok(Some(PrefetchData::new(batch)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let mut records: Vec<&TabixRecord> = Vec::new();
         for variant in variants.iter_mut() {
             if !self.annotates_variant(variant) || variant.start != variant.end {
                 continue;
             }
-            let records = batch.lookup(
+            records.clear();
+            records.extend(batch.lookup_iter(
                 table_contig(variant, self.assembly),
                 variant.start,
                 variant.end,
-            );
+            ));
             if records.is_empty() {
                 continue;
             }
@@ -349,10 +371,9 @@ impl BuiltinPlugin for DbscSnvPlugin {
             }
             for tc in &mut variant.transcript_consequences {
                 if self.annotates_row(tc) {
-                    // A later plugin's value replaces an earlier one under the
-                    // same key (OutputFactory.pm:2239-2240), its mark too.
                     tc.plugin_empty_strings
                         .retain(|key| !scores.values.contains_key(key));
+                    tc.plugin_data.reserve(scores.values.len());
                     tc.plugin_data
                         .extend(scores.values.iter().map(|(k, v)| (k.clone(), v.clone())));
                     tc.plugin_empty_strings
@@ -361,6 +382,14 @@ impl BuiltinPlugin for DbscSnvPlugin {
             }
         }
         Ok(())
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {

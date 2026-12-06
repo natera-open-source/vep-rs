@@ -34,7 +34,7 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     fs::File,
     io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -49,6 +49,7 @@ pub mod index;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 use memmap2::Mmap;
 use noodles::bgzf;
+use rustc_hash::FxHashMap;
 use thiserror::Error;
 use vep_core::synonyms::ChromosomeSynonyms;
 
@@ -370,34 +371,90 @@ fn bgzf_header_len(header: &[u8]) -> Option<usize> {
     bgzf.then(|| usize::from(u16::from_le_bytes([header[16], header[17]])) + 1)
 }
 
-/// Fills `buf` with the bytes of `file`, whose length is `file_len`, from
-/// `at`; `None` when they lie past the end or the read fails.
-fn read_file_at(mut file: &File, file_len: u64, at: u64, buf: &mut [u8]) -> Option<()> {
-    if at.checked_add(buf.len() as u64)? > file_len {
-        return None;
-    }
-    file.seek(SeekFrom::Start(at)).ok()?;
-    file.read_exact(buf).ok()
+/// Sliding buffered reader used by [`check_gzi`] so validating a large BGZF
+/// `.gzi` scans sequentially in multi-megabyte chunks instead of issuing two
+/// tiny `seek` + `read` syscalls per block, while leaving the handle's `Mmap`
+/// untouched and freeing the buffer as soon as validation returns.
+struct GziScanReader<'a> {
+    file: &'a File,
+    file_len: u64,
+    buf: Vec<u8>,
+    win_start: u64,
+    win_len: usize,
 }
 
-/// The length of the BGZF block starting at `at` in `file`, read from its
-/// header, or `None` when the bytes there are not a BGZF header.
-fn bgzf_block_len(file: &File, file_len: u64, at: u64) -> Option<usize> {
-    let mut header = [0u8; BGZF_HEADER_LEN];
-    read_file_at(file, file_len, at, &mut header)?;
-    bgzf_header_len(&header)
-}
-
-/// The ISIZE field of the block at `at` of length `len`: its uncompressed size,
-/// or `None` when `len` is under the field's four bytes or the block's last four
-/// bytes lie outside the file.
-fn bgzf_block_isize(file: &File, file_len: u64, at: u64, len: usize) -> Option<u64> {
-    if len < 4 {
-        return None;
+impl<'a> GziScanReader<'a> {
+    fn new(file: &'a File, file_len: u64) -> Self {
+        const MAX_CHUNK: usize = 4 << 20;
+        let cap = usize::try_from(file_len)
+            .unwrap_or(MAX_CHUNK)
+            .min(MAX_CHUNK);
+        Self {
+            file,
+            file_len,
+            buf: vec![0u8; cap],
+            win_start: 0,
+            win_len: 0,
+        }
     }
-    let mut tail = [0u8; 4];
-    read_file_at(file, file_len, at.checked_add(len as u64)? - 4, &mut tail)?;
-    Some(u64::from(u32::from_le_bytes(tail)))
+
+    /// Fills `dst` with the bytes from `at`; `None` when they lie past the end
+    /// or the read fails.
+    fn read_at(&mut self, at: u64, dst: &mut [u8]) -> Option<()> {
+        let end = at.checked_add(dst.len() as u64)?;
+        if end > self.file_len {
+            return None;
+        }
+        if dst.is_empty() {
+            return Some(());
+        }
+        if at >= self.win_start && end <= self.win_start + self.win_len as u64 {
+            let offset = (at - self.win_start) as usize;
+            dst.copy_from_slice(&self.buf[offset..offset + dst.len()]);
+            return Some(());
+        }
+        let want = usize::try_from(self.file_len - at)
+            .unwrap_or(self.buf.len())
+            .min(self.buf.len());
+        let mut file = self.file;
+        file.seek(SeekFrom::Start(at)).ok()?;
+        self.win_len = 0;
+        let mut filled = 0;
+        while filled < want {
+            match file.read(&mut self.buf[filled..want]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        self.win_start = at;
+        self.win_len = filled;
+        if filled < dst.len() {
+            return None;
+        }
+        dst.copy_from_slice(&self.buf[..dst.len()]);
+        Some(())
+    }
+
+    /// The length of the BGZF block starting at `at`, read from its header, or
+    /// `None` when the bytes there are not a BGZF header.
+    fn bgzf_block_len(&mut self, at: u64) -> Option<usize> {
+        let mut header = [0u8; BGZF_HEADER_LEN];
+        self.read_at(at, &mut header)?;
+        bgzf_header_len(&header)
+    }
+
+    /// The ISIZE field of the block at `at` of length `len`: its uncompressed
+    /// size, or `None` when `len` is under four bytes or past the file's end.
+    fn bgzf_block_isize(&mut self, at: u64, len: usize) -> Option<u64> {
+        if len < 4 {
+            return None;
+        }
+        let mut tail = [0u8; 4];
+        self.read_at(at.checked_add(len as u64)? - 4, &mut tail)?;
+        Some(u64::from(u32::from_le_bytes(tail)))
+    }
 }
 
 /// Why [`check_gzi`] refused a file: its index does not describe it, with the
@@ -424,6 +481,7 @@ enum BgzfRefusal {
 /// would bring the whole file into the process under the kernel's readahead,
 /// and a handle's resident size is meant to be what its reads touch.
 fn check_gzi(file: &File, len: u64, index: &[(u64, u64)]) -> Result<u64, BgzfRefusal> {
+    let mut scan = GziScanReader::new(file, len);
     let not_a_block = |at: u64| {
         BgzfRefusal::IndexMismatch(if at == 0 {
             "the file does not start with a BGZF block".to_string()
@@ -434,34 +492,38 @@ fn check_gzi(file: &File, len: u64, index: &[(u64, u64)]) -> Result<u64, BgzfRef
     // The (compressed, uncompressed) end of the whole BGZF block starting at
     // `start`, refused when the bytes there are not one or its ISIZE is over the
     // limit.
-    let block_end = |start: (u64, u64)| -> Result<(u64, u64), BgzfRefusal> {
-        let block_len = bgzf_block_len(file, len, start.0).ok_or_else(|| not_a_block(start.0))?;
-        let block_isize =
-            bgzf_block_isize(file, len, start.0, block_len).ok_or_else(|| not_a_block(start.0))?;
-        if block_isize > BGZF_MAX_ISIZE {
-            return Err(BgzfRefusal::OversizedBlock(start.0));
-        }
-        Ok((start.0 + block_len as u64, start.1 + block_isize))
-    };
+    let block_end =
+        |scan: &mut GziScanReader<'_>, start: (u64, u64)| -> Result<(u64, u64), BgzfRefusal> {
+            let block_len = scan
+                .bgzf_block_len(start.0)
+                .ok_or_else(|| not_a_block(start.0))?;
+            let block_isize = scan
+                .bgzf_block_isize(start.0, block_len)
+                .ok_or_else(|| not_a_block(start.0))?;
+            if block_isize > BGZF_MAX_ISIZE {
+                return Err(BgzfRefusal::OversizedBlock(start.0));
+            }
+            Ok((start.0 + block_len as u64, start.1 + block_isize))
+        };
     // The length of the whole BGZF block at `at` when it holds no data.
-    let empty_block = |at: u64| -> Option<u64> {
-        let block_len = bgzf_block_len(file, len, at)?;
-        (bgzf_block_isize(file, len, at, block_len)? == 0).then_some(block_len as u64)
+    let empty_block = |scan: &mut GziScanReader<'_>, at: u64| -> Option<u64> {
+        let block_len = scan.bgzf_block_len(at)?;
+        (scan.bgzf_block_isize(at, block_len)? == 0).then_some(block_len as u64)
     };
     // The first block that holds data starts the sequence, at byte 0 unless
     // blocks holding none precede it; the index leaves it implicit.
     let mut start = (0u64, 0u64);
-    while let Some(block_len) = empty_block(start.0) {
+    while let Some(block_len) = empty_block(&mut scan, start.0) {
         if start.0 + block_len >= len {
             break;
         }
         start.0 += block_len;
     }
     for &next in index {
-        let end = block_end(start)?;
+        let end = block_end(&mut scan, start)?;
         let mut reached = end;
         while next != reached {
-            match empty_block(reached.0) {
+            match empty_block(&mut scan, reached.0) {
                 Some(block_len) => reached.0 += block_len,
                 None => break,
             }
@@ -474,9 +536,9 @@ fn check_gzi(file: &File, len: u64, index: &[(u64, u64)]) -> Result<u64, BgzfRef
         }
         start = next;
     }
-    let mut end = block_end(start)?;
+    let mut end = block_end(&mut scan, start)?;
     while end.0 + (BGZF_EOF_LEN as u64) < len {
-        match empty_block(end.0) {
+        match empty_block(&mut scan, end.0) {
             Some(block_len) => end.0 += block_len,
             None => break,
         }
@@ -484,8 +546,8 @@ fn check_gzi(file: &File, len: u64, index: &[(u64, u64)]) -> Result<u64, BgzfRef
     if end.0 == len {
         Ok(end.1)
     } else if end.0 + BGZF_EOF_LEN as u64 == len {
-        let eof_block = bgzf_block_len(file, len, end.0) == Some(BGZF_EOF_LEN)
-            && bgzf_block_isize(file, len, end.0, BGZF_EOF_LEN) == Some(0);
+        let eof_block = scan.bgzf_block_len(end.0) == Some(BGZF_EOF_LEN)
+            && scan.bgzf_block_isize(end.0, BGZF_EOF_LEN) == Some(0);
         if eof_block {
             Ok(end.1)
         } else {
@@ -596,6 +658,9 @@ impl BgzfStorage {
     /// The uncompressed data of the block starting at `compressed_offset`.
     fn inflate(&self, compressed_offset: u64) -> Option<Vec<u8>> {
         let compressed = self.data.get(usize::try_from(compressed_offset).ok()?..)?;
+        if let Some(inflated) = inflate_canonical_bgzf_block(compressed) {
+            return Some(inflated);
+        }
         let mut reader = bgzf::io::Reader::new(Cursor::new(compressed));
         reader.fill_buf().ok().map(<[u8]>::to_vec)
     }
@@ -682,7 +747,19 @@ fn copy_from_block(
             .iter()
             .position(|b| b.storage == storage && b.compressed_offset == compressed_offset);
         let at = match hit {
-            Some(at) => at,
+            Some(at) => {
+                // Promote hit block to back (MRU) so repeated reads keep hot
+                // blocks resident instead of FIFO-evicting them.
+                let last = cache.len() - 1;
+                if at != last {
+                    if let Some(entry) = cache.remove(at) {
+                        cache.push_back(entry);
+                    }
+                    last
+                } else {
+                    at
+                }
+            }
             None => {
                 let Some(data) = inflate() else {
                     return Fetch::Corrupt;
@@ -707,6 +784,82 @@ fn copy_from_block(
             _ => Fetch::PastEnd,
         }
     })
+}
+
+/// Fast path for inflating a single canonical BGZF block via a thread-local
+/// `libdeflater::Decompressor`, verifying CRC32 and `ISIZE`. Returns `None` for
+/// non-canonical headers or unexpected lengths so the caller falls back to
+/// `noodles::bgzf::io::Reader`.
+fn inflate_canonical_bgzf_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 26 {
+        return None;
+    }
+    // Canonical BGZF: ID1=31, ID2=139, CM=8, FLG=FEXTRA(4) only.
+    if bytes[0] != 0x1f || bytes[1] != 0x8b || bytes[2] != 8 || bytes[3] != 4 {
+        return None;
+    }
+    let xlen = usize::from(u16::from_le_bytes([bytes[10], bytes[11]]));
+    let header_len = 12usize.checked_add(xlen)?;
+    if bytes.len() < header_len + 8 {
+        return None;
+    }
+    let extra = &bytes[12..header_len];
+    let mut bsize: Option<usize> = None;
+    let mut at = 0;
+    while at + 4 <= extra.len() {
+        let slen = usize::from(u16::from_le_bytes([extra[at + 2], extra[at + 3]]));
+        if at + 4 + slen > extra.len() {
+            return None;
+        }
+        if extra[at] == b'B' && extra[at + 1] == b'C' && slen == 2 {
+            bsize = Some(usize::from(u16::from_le_bytes([extra[at + 4], extra[at + 5]])) + 1);
+            break;
+        }
+        at += 4 + slen;
+    }
+    let block_len = bsize?;
+    if block_len < header_len + 8 || bytes.len() < block_len {
+        return None;
+    }
+    let block = &bytes[..block_len];
+    let isize = usize::try_from(u32::from_le_bytes([
+        block[block_len - 4],
+        block[block_len - 3],
+        block[block_len - 2],
+        block[block_len - 1],
+    ]))
+    .ok()?;
+    // Empty BGZF blocks fall back to `noodles` so `BgzfStorage::read_at` steps
+    // over leading empty blocks.
+    if isize == 0 || isize > BGZF_MAX_ISIZE as usize {
+        return None;
+    }
+    let expected_crc = u32::from_le_bytes([
+        block[block_len - 8],
+        block[block_len - 7],
+        block[block_len - 6],
+        block[block_len - 5],
+    ]);
+    let deflate_payload = &block[header_len..block_len - 8];
+    let mut out = vec![0u8; isize];
+    thread_local! {
+        static INFLATER: RefCell<libdeflater::Decompressor> =
+            RefCell::new(libdeflater::Decompressor::new());
+    }
+    let written = INFLATER.with(|cell| {
+        cell.borrow_mut()
+            .deflate_decompress(deflate_payload, &mut out)
+            .ok()
+    })?;
+    if written != isize {
+        return None;
+    }
+    let mut crc = libdeflater::Crc::new();
+    crc.update(&out);
+    if crc.sum() != expected_crc {
+        return None;
+    }
+    Some(out)
 }
 
 /// The uncompressed bytes of a RAZF block, `RZ_BLOCK_SIZE` (razf.h:54):
@@ -1151,6 +1304,25 @@ impl FastaStorage {
         }
     }
 
+    /// One uncompressed byte at `offset` without heap allocation.
+    fn byte_at(&self, offset: u64) -> Option<u8> {
+        let start = usize::try_from(offset).ok()?;
+        match self {
+            Self::Mmap(data) => data.get(start).copied(),
+            Self::Memory(data) => data.get(start).copied(),
+            Self::Bgzf(storage) => {
+                let mut b = [0u8; 1];
+                storage.read_at(offset, &mut b)?;
+                Some(b[0])
+            }
+            Self::Razf(storage) => {
+                let mut b = [0u8; 1];
+                storage.read_at(offset, &mut b)?;
+                Some(b[0])
+            }
+        }
+    }
+
     /// `len` uncompressed bytes from `offset`, or `None` past the end of the data.
     fn bytes(&self, offset: u64, len: usize) -> Option<Cow<'_, [u8]>> {
         let start = usize::try_from(offset).ok()?;
@@ -1201,15 +1373,15 @@ enum Case {
 pub struct IndexedFasta {
     fasta_path: PathBuf,
     sources: Vec<FastaSource>,
-    records: HashMap<String, FaiRecord>,
+    records: FxHashMap<String, FaiRecord>,
     /// The record names in `.fai` order, the files in the order they were
     /// opened.
     names: Vec<String>,
     /// Lowercased spelling -> the record it reaches ([`built_in_spellings`]).
-    aliases: HashMap<String, String>,
+    aliases: FxHashMap<String, String>,
     /// Lowercased synonym -> the records a chromosome synonym table names it
     /// for ([`Self::add_synonyms`]), sorted by name and read after `aliases`.
-    synonym_aliases: HashMap<String, Vec<String>>,
+    synonym_aliases: FxHashMap<String, Vec<String>>,
     /// Whether the handle keeps the mitochondrial names of `GRCh37` apart
     /// ([`Self::keep_grch37_mitochondrial_pairs_apart`]).
     grch37_mitochondrial_pairs_apart: bool,
@@ -1256,7 +1428,7 @@ impl IndexedFasta {
         };
 
         let mut sources: Vec<FastaSource> = Vec::with_capacity(files.len());
-        let mut records: HashMap<String, FaiRecord> = HashMap::new();
+        let mut records: FxHashMap<String, FaiRecord> = FxHashMap::default();
         let mut names: Vec<String> = Vec::new();
         for fasta_path in files {
             let encoding = encoding_of(&fasta_path)?;
@@ -1311,7 +1483,7 @@ impl IndexedFasta {
             records,
             names,
             aliases,
-            synonym_aliases: HashMap::new(),
+            synonym_aliases: FxHashMap::default(),
             grch37_mitochondrial_pairs_apart: false,
             pars: &[],
         })
@@ -1379,7 +1551,9 @@ impl IndexedFasta {
         if pos == 0 || pos > rec.len {
             return None;
         }
-        let b = self.bytes(rec, rec.byte_offset(pos)?, 1)?[0];
+        let b = self.sources[rec.source]
+            .storage
+            .byte_at(rec.byte_offset(pos)?)?;
         if b == b'\n' || b == b'\r' {
             return None;
         }
@@ -1542,11 +1716,24 @@ impl IndexedFasta {
         let (name, record) = match self.records.get_key_value(chr) {
             Some(found) => found,
             None => {
-                let asked = chr.to_ascii_lowercase();
+                // Lowercase short contig names on the stack to avoid a heap
+                // `String` allocation on every `chr`-prefix mismatch.
+                let mut stack = [0u8; 64];
+                let owned;
+                let asked: &str = if chr.len() <= stack.len() {
+                    for (dst, &src) in stack.iter_mut().zip(chr.as_bytes()) {
+                        *dst = src.to_ascii_lowercase();
+                    }
+                    // Lowercasing ASCII bytes preserves UTF-8 validity.
+                    std::str::from_utf8(&stack[..chr.len()]).ok()?
+                } else {
+                    owned = chr.to_ascii_lowercase();
+                    &owned
+                };
                 let canonical = self
                     .aliases
-                    .get(&asked)
-                    .or_else(|| self.synonym_record(&asked))?;
+                    .get(asked)
+                    .or_else(|| self.synonym_record(asked))?;
                 self.records.get_key_value(canonical)?
             }
         };
@@ -1874,7 +2061,11 @@ fn mitochondrial_pair(name: &str) -> Option<bool> {
 /// mitochondrial record of another length only when `alias` is of the
 /// record's own pair of names ([`mitochondrial_pair`]). Such a record is not
 /// the sequence the other pair and the assembly's accession name.
-fn synonym_names_the_record(records: &HashMap<String, FaiRecord>, alias: &str, name: &str) -> bool {
+fn synonym_names_the_record(
+    records: &FxHashMap<String, FaiRecord>,
+    alias: &str,
+    name: &str,
+) -> bool {
     let Some(held) = mitochondrial_pair(name) else {
         return true;
     };
@@ -1933,12 +2124,12 @@ fn claim_on(alias: &str, name: &str, length: u64, grch37_pairs_apart: bool) -> O
 /// and, of equal claims, to the first record by name, so the order in which
 /// a FASTA lists its records decides nothing.
 fn built_in_spellings(
-    records: &HashMap<String, FaiRecord>,
+    records: &FxHashMap<String, FaiRecord>,
     grch37_pairs_apart: bool,
-) -> HashMap<String, String> {
+) -> FxHashMap<String, String> {
     let mut names: Vec<&String> = records.keys().collect();
     names.sort();
-    let mut claimed: HashMap<String, (Claim, &String)> = HashMap::new();
+    let mut claimed: FxHashMap<String, (Claim, &String)> = FxHashMap::default();
     for name in names {
         let length = records[name].len;
         let own = std::iter::once((name.to_ascii_lowercase(), Claim::OwnName));
@@ -4334,5 +4525,90 @@ mod tests {
         let idx = opened("MT", assembly_length - 1, Some("GRCh37"));
         assert_eq!(idx.mitochondrial_record_of_another_sequence("chrM"), None);
         assert_eq!(idx.mitochondrial_record_of_another_sequence("M"), None);
+    }
+
+    #[test]
+    fn inflate_canonical_bgzf_block_handles_canonical_and_fallbacks() {
+        let make_block = |payload: &[u8], extra_prefix: &[u8]| -> Vec<u8> {
+            let mut comp = libdeflater::Compressor::new(libdeflater::CompressionLvl::default());
+            let mut deflated = vec![0u8; comp.deflate_compress_bound(payload.len())];
+            let n = comp.deflate_compress(payload, &mut deflated).unwrap();
+            deflated.truncate(n);
+            let xlen = extra_prefix.len() + 6;
+            let block_len = 12 + xlen + deflated.len() + 8;
+            let bsize = u16::try_from(block_len - 1).unwrap();
+            let mut crc = libdeflater::Crc::new();
+            crc.update(payload);
+            let mut out = Vec::with_capacity(block_len);
+            out.extend_from_slice(&[0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 255]);
+            out.extend_from_slice(&(xlen as u16).to_le_bytes());
+            out.extend_from_slice(extra_prefix);
+            out.extend_from_slice(&[b'B', b'C', 2, 0]);
+            out.extend_from_slice(&bsize.to_le_bytes());
+            out.extend_from_slice(&deflated);
+            out.extend_from_slice(&crc.sum().to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out
+        };
+
+        // Canonical block and block with an extra subfield preceding `BC`.
+        let payload = b"ACGTACGTNNacgt";
+        let canonical = make_block(payload, &[]);
+        assert_eq!(
+            inflate_canonical_bgzf_block(&canonical).as_deref(),
+            Some(&payload[..])
+        );
+        let with_extra = make_block(payload, &[b'X', b'Y', 2, 0, 1, 2]);
+        assert_eq!(
+            inflate_canonical_bgzf_block(&with_extra).as_deref(),
+            Some(&payload[..])
+        );
+        // Full 64 KiB payload.
+        let full = vec![b'A'; BGZF_MAX_ISIZE as usize];
+        let full_block = make_block(&full, &[]);
+        assert_eq!(inflate_canonical_bgzf_block(&full_block), Some(full));
+        // Empty block falls back to noodles (`None`).
+        assert_eq!(inflate_canonical_bgzf_block(&make_block(&[], &[])), None);
+        // Bad CRC, bad ISIZE, non-canonical FLG, and truncated block all fall back.
+        let mut bad_crc = canonical.clone();
+        let len = bad_crc.len();
+        bad_crc[len - 8] ^= 0xff;
+        assert_eq!(inflate_canonical_bgzf_block(&bad_crc), None);
+        let mut bad_isize = canonical.clone();
+        bad_isize[len - 4] ^= 0x01;
+        assert_eq!(inflate_canonical_bgzf_block(&bad_isize), None);
+        let mut non_canon_flg = canonical.clone();
+        non_canon_flg[3] = 4 | 8;
+        assert_eq!(inflate_canonical_bgzf_block(&non_canon_flg), None);
+        assert_eq!(inflate_canonical_bgzf_block(&canonical[..len - 1]), None);
+    }
+
+    #[test]
+    fn gzi_scan_reader_handles_chunk_boundaries_backward_seeks_and_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bytes.bin");
+        let payload: Vec<u8> = (0u32..5000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &payload).unwrap();
+        let file = File::open(&path).unwrap();
+        let mut reader = GziScanReader {
+            file: &file,
+            file_len: payload.len() as u64,
+            buf: vec![0u8; 64],
+            win_start: 0,
+            win_len: 0,
+        };
+        let mut out = [0u8; 18];
+        // Cross a 64-byte chunk boundary, jump backward, read exact tail, and fail past EOF.
+        reader.read_at(55, &mut out).unwrap();
+        assert_eq!(&out, &payload[55..73]);
+        reader.read_at(10, &mut out).unwrap();
+        assert_eq!(&out, &payload[10..28]);
+        let mut tail = [0u8; 4];
+        reader.read_at(payload.len() as u64 - 4, &mut tail).unwrap();
+        assert_eq!(&tail, &payload[payload.len() - 4..]);
+        assert!(reader
+            .read_at(payload.len() as u64 - 3, &mut tail)
+            .is_none());
+        assert!(reader.read_at(u64::MAX, &mut tail).is_none());
     }
 }

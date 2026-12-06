@@ -128,30 +128,23 @@ impl DosageSensitivityPlugin {
         Ok(scores)
     }
 
-    /// The table's symbol for the row's gene: the row's own symbol when the
-    /// table lists it, else the clone-based symbol its gene id maps to, else
-    /// the row's symbol as it stands (`DosageSensitivity.pm:169-174`).
-    fn table_symbol<'a>(&self, tc: &'a TranscriptConsequence) -> Option<&'a str> {
-        let symbol = tc.gene_symbol();
-        if symbol.is_some_and(|symbol| self.scores.contains_key(symbol)) {
-            return symbol;
-        }
-        SYMBOL_REMAP
-            .iter()
-            .find(|(gene_id, _)| *gene_id == tc.gene_id())
-            .map(|(_, clone_symbol)| *clone_symbol)
-            .or(symbol)
-    }
-
     /// The cells the row prints (`DosageSensitivity.pm:169-180`): its gene's
     /// table line, or none when the gene has no symbol or no line, or when
     /// `cover=1` and the variant does not span the transcript.
     fn gene_cells(&self, tc: &TranscriptConsequence, variant: &InputVariant) -> Option<&Cells> {
-        let symbol = self.table_symbol(tc)?;
         if self.cover && !covers_transcript(variant, tc) {
             return None;
         }
-        self.scores.get(symbol)
+        if let Some(symbol) = tc.gene_symbol() {
+            if let Some(cells) = self.scores.get(symbol) {
+                return Some(cells);
+            }
+        }
+        let clone_symbol = SYMBOL_REMAP
+            .iter()
+            .find(|(gene_id, _)| *gene_id == tc.gene_id())
+            .map(|(_, clone_symbol)| *clone_symbol)?;
+        self.scores.get(clone_symbol)
     }
 }
 
@@ -222,13 +215,15 @@ impl BuiltinPlugin for DosageSensitivityPlugin {
         Ok(())
     }
 
-    /// [`run`](Self::run) on every transcript row, naming in the row's
-    /// `plugin_empty_strings` the field of an empty cell, whose empty value is
-    /// Ensembl VEP's empty string where a missing cell's is its undefined value.
-    /// A later plugin's value replaces an earlier one under the same key
-    /// (OutputFactory.pm:2239-2240), its mark too.
-    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
-        for variant in variants.iter_mut().filter(|v| self.annotates_variant(v)) {
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn run_chunk(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+        for variant in variants.iter_mut() {
+            if !self.annotates_variant(variant) {
+                continue;
+            }
             for idx in 0..variant.transcript_consequences.len() {
                 let tc = &variant.transcript_consequences[idx];
                 if !self.annotates_row(tc) {
@@ -238,8 +233,11 @@ impl BuiltinPlugin for DosageSensitivityPlugin {
                     continue;
                 };
                 let tc = &mut variant.transcript_consequences[idx];
-                tc.plugin_empty_strings
-                    .retain(|key| key != P_HAPLO && key != P_TRIPLO);
+                if !tc.plugin_empty_strings.is_empty() {
+                    tc.plugin_empty_strings
+                        .retain(|key| key != P_HAPLO && key != P_TRIPLO);
+                }
+                tc.plugin_data.reserve(2);
                 for (field, cell) in fields_of(cells) {
                     if cell == Some("") {
                         tc.plugin_empty_strings.push(field.to_string());
@@ -250,6 +248,15 @@ impl BuiltinPlugin for DosageSensitivityPlugin {
             }
         }
         Ok(())
+    }
+
+    /// [`run`](Self::run) on every transcript row, naming in the row's
+    /// `plugin_empty_strings` the field of an empty cell, whose empty value is
+    /// Ensembl VEP's empty string where a missing cell's is its undefined value.
+    /// A later plugin's value replaces an earlier one under the same key
+    /// (OutputFactory.pm:2239-2240), its mark too.
+    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+        crate::traits::run_chunk_in_parallel(self, variants)
     }
 
     fn run(
@@ -369,7 +376,9 @@ mod tests {
         InputVariant::new("21".into(), pos, pos, b"A".to_vec(), b"G".to_vec())
     }
 
-    fn scores_of(result: &IndexMap<String, String>) -> Option<(&str, &str)> {
+    fn scores_of<S: std::hash::BuildHasher>(
+        result: &IndexMap<String, String, S>,
+    ) -> Option<(&str, &str)> {
         Some((
             result.get(P_HAPLO)?.as_str(),
             result.get(P_TRIPLO)?.as_str(),
@@ -476,6 +485,43 @@ mod tests {
     /// format no key (`Tab.pm:128`, `OutputFactory/JSON.pm:327`). The row
     /// carries both fields, the missing one empty and unmarked; a four-cell
     /// line keeps its first three cells, as the three-variable assignment does.
+    #[test]
+    fn a_batch_run_side_by_side_writes_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = plugin_of_table(
+            dir.path(),
+            "#gene\tpHaplo\tpTriplo\nSOD1\t0.5\nBACH1\nKRTAP20-4\t0.1\t0.2\n",
+        );
+        let symbols = ["SOD1", "BACH1", "KRTAP20-4", "APP"];
+        let mut variants: Vec<InputVariant> = (0..400)
+            .map(|i| {
+                let mut variant = snv(150);
+                variant.transcript_consequences.push(row(
+                    Some(symbols[i % 4]),
+                    "ENSG00000000001",
+                    100,
+                    200,
+                ));
+                variant
+            })
+            .collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| plugin.run_batch(&mut variants)).unwrap();
+        for (i, variant) in variants.iter().enumerate() {
+            let tc = &variant.transcript_consequences[0];
+            let got: Vec<(String, String)> = tc
+                .plugin_data
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let alone = batch_fields(&plugin, symbols[i % 4]);
+            assert_eq!((got, tc.plugin_empty_strings.clone()), alone, "variant {i}");
+        }
+    }
+
     #[test]
     fn a_line_lacking_a_score_cell_keeps_the_gene_with_the_empty_value() {
         let dir = tempfile::tempdir().unwrap();
@@ -597,13 +643,18 @@ mod tests {
     #[test]
     fn stable_id_remap_covers_the_fourteen_clone_symbols() {
         let dir = tempfile::tempdir().unwrap();
-        let plugin = plugin(dir.path(), None);
+        let mut plugin = plugin(dir.path(), None);
         assert_eq!(SYMBOL_REMAP.len(), 14);
         for (gene_id, clone_symbol) in SYMBOL_REMAP {
+            plugin
+                .scores
+                .entry(clone_symbol.to_string())
+                .or_insert_with(|| (Some(clone_symbol.to_string()), None));
+            let expected = plugin.scores.get(clone_symbol);
             let tc = row(Some("AC006946.1"), gene_id, 100, 200);
-            assert_eq!(plugin.table_symbol(&tc), Some(clone_symbol), "{gene_id}");
+            assert_eq!(plugin.gene_cells(&tc, &snv(150)), expected, "{gene_id}");
             let tc = row(None, gene_id, 100, 200);
-            assert_eq!(plugin.table_symbol(&tc), Some(clone_symbol), "{gene_id}");
+            assert_eq!(plugin.gene_cells(&tc, &snv(150)), expected, "{gene_id}");
         }
         let remapped = row(Some("AC006946.1"), "ENSG00000235478", 100, 200);
         assert_eq!(

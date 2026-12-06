@@ -13,10 +13,14 @@ description = "Indexed reference FASTA access for vep-rs, a Rust reimplementatio
 [dependencies]
 vep-core = { workspace = true }
 noodles = { workspace = true }
+# Turns on noodles-bgzf's `libdeflate` feature, which `noodles` alone leaves off.
+noodles-bgzf = { workspace = true }
 flate2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 memmap2 = { workspace = true }
+rustc-hash = { workspace = true }
+libdeflater = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

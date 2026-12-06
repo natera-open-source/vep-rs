@@ -235,18 +235,16 @@ impl UtrAnnotatorPlugin {
         }
     }
 
-    /// Annotates one 5' UTR row (`:140-300`).
+    /// Annotates one 5' UTR row (`:140-300`), returning the five fixed fields
+    /// without allocating a temporary map.
     fn annotate(
         &self,
         model: &TranscriptUtr,
         chr: &str,
         variant: &InputVariant,
-    ) -> IndexMap<String, String> {
+    ) -> Option<[(&'static str, String); 5]> {
         // Every UTR exon dropped: no key at all (`:193`).
-        let Some(positions) = model.kept_positions(variant.start, variant.end, self.max_overlap)
-        else {
-            return IndexMap::new();
-        };
+        let positions = model.kept_positions(variant.start, variant.end, self.max_overlap)?;
 
         // A structural variant is analysed as the deletion, the inversion or the
         // insertion its record states ([`stated_deletion`], [`stated_inversion`],
@@ -323,19 +321,16 @@ impl UtrAnnotatorPlugin {
             Some(analysis) => (analysis.flag.to_string(), render_effects(&analysis.effects)),
             None => (NONE.to_string(), NONE.to_string()),
         };
-        IndexMap::from([
-            (CONSEQUENCE_KEY.to_string(), flag),
-            (ANNOTATION_KEY.to_string(), annotation),
+        Some([
+            (CONSEQUENCE_KEY, flag),
+            (ANNOTATION_KEY, annotation),
+            (EXISTING_UORFS_KEY, model.counts.uorfs.to_string()),
             (
-                EXISTING_UORFS_KEY.to_string(),
-                model.counts.uorfs.to_string(),
-            ),
-            (
-                EXISTING_OUT_OF_FRAME_KEY.to_string(),
+                EXISTING_OUT_OF_FRAME_KEY,
                 model.counts.out_of_frame_oorfs.to_string(),
             ),
             (
-                EXISTING_IN_FRAME_KEY.to_string(),
+                EXISTING_IN_FRAME_KEY,
                 model.counts.in_frame_oorfs.to_string(),
             ),
         ])
@@ -522,43 +517,26 @@ impl BuiltinPlugin for UtrAnnotatorPlugin {
         self.reference_fasta = fasta;
     }
 
-    /// Every 5' UTR transcript row of the batch, the transcript's sequences and
-    /// reference codon scans read once per batch.
-    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn run_chunk(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
         let Some(fasta) = self.reference_fasta.as_deref() else {
             return Ok(());
         };
-        let mut models: HashMap<Arc<str>, Option<TranscriptUtr>> = HashMap::new();
+        let mut models = HashMap::<(String, Arc<str>), Option<TranscriptUtr>>::new();
         for variant in variants.iter_mut() {
-            for tc_idx in 0..variant.transcript_consequences.len() {
-                let tc = &variant.transcript_consequences[tc_idx];
-                if !self.annotates_row(tc)
-                    || !tc.consequences.contains(&Consequence::FivePrimeUtrVariant)
-                {
-                    continue;
-                }
-                let Some(ctx) = tc.loftee_ctx.as_deref() else {
-                    continue;
-                };
-                let transcript_id = match tc.transcript() {
-                    Some(transcript) => Arc::clone(&transcript.stable_id),
-                    None => Arc::from(tc.transcript_id()),
-                };
-                let Some(model) = models
-                    .entry(transcript_id)
-                    .or_insert_with(|| TranscriptUtr::read(ctx, &variant.chr, fasta))
-                    .as_ref()
-                else {
-                    continue;
-                };
-                let result = self.annotate(model, &variant.chr, variant);
-                let row = &mut variant.transcript_consequences[tc_idx];
-                for (key, value) in result {
-                    row.set_plugin_value(key, value, false);
-                }
-            }
+            self.annotate_variant_with_models(fasta, &mut models, variant);
         }
         Ok(())
+    }
+
+    /// Every 5' UTR transcript row of the batch, the transcript's sequences and
+    /// reference codon scans cached per `(chromosome, transcript_id)` within
+    /// each parallel split so PAR accessions on X and Y never collide.
+    fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
+        crate::traits::run_chunk_in_parallel(self, variants)
     }
 
     fn run(
@@ -568,6 +546,47 @@ impl BuiltinPlugin for UtrAnnotatorPlugin {
     ) -> Result<IndexMap<String, String>, PluginError> {
         // `run_batch` annotates every row itself.
         Ok(IndexMap::new())
+    }
+}
+
+impl UtrAnnotatorPlugin {
+    fn annotate_variant_with_models(
+        &self,
+        fasta: &vep_fasta::IndexedFasta,
+        models: &mut HashMap<(String, Arc<str>), Option<TranscriptUtr>>,
+        variant: &mut InputVariant,
+    ) {
+        for tc_idx in 0..variant.transcript_consequences.len() {
+            let tc = &variant.transcript_consequences[tc_idx];
+            if !self.annotates_row(tc)
+                || !tc.consequences.contains(&Consequence::FivePrimeUtrVariant)
+            {
+                continue;
+            }
+            let Some(ctx) = tc.loftee_context() else {
+                continue;
+            };
+            let transcript_id = match tc.transcript() {
+                Some(transcript) => Arc::clone(&transcript.stable_id),
+                None => Arc::from(tc.transcript_id()),
+            };
+            let key = (variant.chr.clone(), transcript_id);
+            let Some(model) = models
+                .entry(key)
+                .or_insert_with(|| TranscriptUtr::read(ctx, &variant.chr, fasta))
+                .as_ref()
+            else {
+                continue;
+            };
+            let Some(result) = self.annotate(model, &variant.chr, variant) else {
+                continue;
+            };
+            let row = &mut variant.transcript_consequences[tc_idx];
+            row.plugin_data.reserve(result.len());
+            for (key, value) in result {
+                row.set_plugin_value(key.to_string(), value, false);
+            }
+        }
     }
 }
 
@@ -1607,7 +1626,7 @@ mod tests {
             reference: &str,
             alternate: &str,
             consequences: &[Consequence],
-        ) -> IndexMap<String, String> {
+        ) -> vep_core::variant::PluginData {
             let mut variant = self.variant(index, reference, alternate, consequences);
             self.plugin
                 .run_batch(std::slice::from_mut(&mut variant))
@@ -1679,7 +1698,10 @@ mod tests {
 
         /// The 5' UTR rows of many insertions, each the bases written before
         /// its UTR index, annotated as one batch.
-        fn insertion_rows(&self, insertions: &[(usize, String)]) -> Vec<IndexMap<String, String>> {
+        fn insertion_rows(
+            &self,
+            insertions: &[(usize, String)],
+        ) -> Vec<vep_core::variant::PluginData> {
             let mut variants: Vec<InputVariant> = insertions
                 .iter()
                 .map(|(index, bases)| {
@@ -1699,7 +1721,7 @@ mod tests {
         index: usize,
         reference: &str,
         alternate: &str,
-    ) -> IndexMap<String, String> {
+    ) -> vep_core::variant::PluginData {
         fixture.annotate(
             index,
             reference,
@@ -1716,7 +1738,7 @@ mod tests {
         class: VariantClass,
         span: (u64, u64),
         record: impl FnOnce(&mut InputVariant),
-    ) -> IndexMap<String, String> {
+    ) -> vep_core::variant::PluginData {
         let mut variant = InputVariant::new(
             "21".into(),
             span.0,
@@ -1743,7 +1765,11 @@ mod tests {
     }
 
     /// The row of a symbolic deletion of UTR indices `first..=last`.
-    fn symbolic_deletion(fixture: &Fixture, first: usize, last: usize) -> IndexMap<String, String> {
+    fn symbolic_deletion(
+        fixture: &Fixture,
+        first: usize,
+        last: usize,
+    ) -> vep_core::variant::PluginData {
         symbolic_row(
             fixture,
             VariantClass::StructuralDeletion,
@@ -1761,7 +1787,7 @@ mod tests {
         index: usize,
         length: u64,
         record: impl FnOnce(&mut InputVariant),
-    ) -> IndexMap<String, String> {
+    ) -> vep_core::variant::PluginData {
         // The base before the insertion in genomic order.
         let position = if fixture.strand < 0 {
             fixture.genomic(index)
@@ -1829,7 +1855,7 @@ mod tests {
         ])
     }
 
-    fn counts_of(out: &IndexMap<String, String>) -> (&str, &str, &str) {
+    fn counts_of(out: &vep_core::variant::PluginData) -> (&str, &str, &str) {
         (
             out[EXISTING_UORFS_KEY].as_str(),
             out[EXISTING_OUT_OF_FRAME_KEY].as_str(),
@@ -1989,7 +2015,12 @@ mod tests {
             counts: existing_counts(&CodonScan::new(utr), utr.len()),
         };
         let variant = InputVariant::new("21".into(), 115, 115, b"A".to_vec(), b"C".to_vec());
-        let out = fixture.plugin.annotate(&model, "21", &variant);
+        let out: IndexMap<&str, String> = fixture
+            .plugin
+            .annotate(&model, "21", &variant)
+            .unwrap()
+            .into_iter()
+            .collect();
         assert_eq!(out[CONSEQUENCE_KEY], USTOP_LOST_FLAG);
         assert_eq!(
             out[ANNOTATION_KEY],
@@ -2000,7 +2031,12 @@ mod tests {
         // UTR's end, a distance of -1 whose remainder by 3 is 2 in Perl, out of
         // frame; no alternative stop remains.
         let variant = InputVariant::new("21".into(), 101, 128, utr[..28].to_vec(), b"-".to_vec());
-        let out = fixture.plugin.annotate(&model, "21", &variant);
+        let out: IndexMap<&str, String> = fixture
+            .plugin
+            .annotate(&model, "21", &variant)
+            .unwrap()
+            .into_iter()
+            .collect();
         assert_eq!(out[CONSEQUENCE_KEY], USTOP_LOST_FLAG);
         assert_eq!(
             out[ANNOTATION_KEY],
