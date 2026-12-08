@@ -24,10 +24,10 @@ required-features = ["build"]
 [features]
 default = ["build"]
 # The command-line build: argument parsing, downloads from the Ensembl site and
-# the reads of Ensembl's MySQL server. Off, the crate is the library alone, the
+# the reads of Ensembl's MySQL server and of a local SQLite prediction database. Off, the crate is the library alone, the
 # GFF3 and GTF readers and the transcript records built from them, which link
 # no TLS library.
-build = ["dep:clap", "dep:reqwest", "dep:mysql", "dep:tracing-subscriber"]
+build = ["dep:clap", "dep:reqwest", "dep:mysql", "dep:rusqlite", "dep:tracing-subscriber"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
@@ -53,6 +53,8 @@ vep-fasta = { workspace = true }
 vep-core = { workspace = true }
 mysql = { version = "28", default-features = false, optional = true, features = ["default-rust"] }
 md5 = "0.8"
+# Reads the `PolyPhen_SIFT.db` of an Ensembl VEP installation under `--prediction-db`.
+rusqlite = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
