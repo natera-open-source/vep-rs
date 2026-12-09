@@ -120,12 +120,13 @@ not this one, so the flags are listed here.
 | `--species <NAME>` | Ensembl species directory name, default `homo_sapiens`. |
 | `--output-dir <DIR>` | The cache directory to write. A file the build downloads lands under its `tmp/vep_cache_builder/<species>_<release>_<assembly>/`; `tmp/vep_cache_builder/` is removed once the cache is built, and a build that fails with a file in its work directory keeps it, named in the error line. |
 | `--gff3 <FILE>` | Local GFF3, plain or gzipped, as the transcript model instead of the download: Ensembl's own, or any GFF3, read as Ensembl VEP reads a `--gff` source. |
-| `--fasta <FILE>` | Local protein FASTA instead of the download. With `--genome-fasta`, no `--fasta` and no `--include-predictions`, no protein FASTA is read and each peptide is translated from the genome. |
+| `--fasta <FILE>` | Local protein FASTA instead of the download. With `--genome-fasta`, no `--fasta`, no `--include-predictions` and no `--prediction-db`, no protein FASTA is read and each peptide is translated from the genome. |
 | `--gtf <FILE>` | Local GTF: beside `--gff3`, the Ensembl GTF of the same release, read for what the GFF3 lacks; without `--gff3`, the transcript model itself, read as Ensembl VEP reads a `--gtf` source. See [`--gtf`](#--gtf). |
 | `--core-dumps <DIR>` | Directory of the release's core and variation MySQL table dumps (`<table>.txt.gz`, or `<table>.txt`); a table missing from it is downloaded there. Supplies every transcript attribute, xref, protein feature, symbol source, HGNC identifier, codon table, source version, chromosome synonym and gene phenotype count the GFF3 lacks. |
 | `--codon-table <REGION=TABLE>` | The codon table of a sequence region the core dumps state none for, one of the genetic codes `Bio::Tools::CodonTable` ships or 26; repeatable or comma-joined. A region named like an organelle genome whose table neither the dumps nor this flag states stops the build; examples are under [`--codon-table`](#--codon-table). |
-| `--genome-fasta <FILE>` | Indexed genome FASTA (`.fa` beside its `.fai`): `translateable_seq` for every coding transcript, the sequence behind codon-level consequences. With no `--fasta` and no `--include-predictions`, also the peptides, each translated from it with no protein FASTA read. |
+| `--genome-fasta <FILE>` | Indexed genome FASTA (`.fa` beside its `.fai`): `translateable_seq` for every coding transcript, the sequence behind codon-level consequences. With no `--fasta`, no `--include-predictions` and no `--prediction-db`, also the peptides, each translated from it with no protein FASTA read. |
 | `--include-predictions` | Fetch the SIFT and PolyPhen matrices from Ensembl's MySQL server; `homo_sapiens` on GRCh37 or GRCh38 only. See [`--include-predictions`](#--include-predictions). |
+| `--prediction-db <PATH>` | Read the SIFT and PolyPhen matrices from a local `PolyPhen_SIFT.db` of an Ensembl VEP installation instead of the MySQL server, for a build from named inputs; refused beside `--include-predictions` and `--auto`. A RefSeq build needs `--fasta` with the RefSeq peptides. See [`--prediction-db`](#--prediction-db). |
 | `--mysql-host <HOST>` | Prediction server, default `ensembldb.ensembl.org`. |
 | `--mysql-port <PORT>` | Prediction server port, default `3306`. |
 | `--include-variations` | Also write `variations/<chr>/all_vars.gz` and its `.csi` from Ensembl's variation VCFs: for `homo_sapiens` the per-chromosome files with the genome-wide somatic, phenotype-associated, clinically-associated and 1000 Genomes frequency files; for any other species its one genome-wide file, `<species>.vcf.gz`. An `--auto` installation reads them without the flag, which changes nothing beside it. |
@@ -208,6 +209,18 @@ Example values, the last one comma-joined:
   tree publishes the matrices table without the `translation_md5` table that keys it.
 - The matrices are keyed by the peptide, so the protein FASTA is read (downloaded when
   `--fasta` is absent) whatever `--genome-fasta` says.
+
+### `--prediction-db`
+
+- The file is the `homo_sapiens.PolyPhen_SIFT.db` of an Ensembl VEP installation, one table
+  `predictions(md5, analysis, matrix)` keyed by the MD5 of the peptide. It carries RefSeq peptides
+  the server's `translation_md5` table lacks, so it is the route for a cache built from a RefSeq GFF3.
+- The flag is refused beside `--include-predictions`, `--auto`, `--dir_cache` and `--site`.
+- The matrices are keyed by the peptide, so the protein FASTA is read, as under `--include-predictions`.
+  For RefSeq transcripts pass `--fasta` with a protein FASTA whose headers name the transcript, as
+  `>NP_001005484.2 pep transcript:NM_001005484.2`. Without it the Ensembl FASTA is downloaded, no RefSeq
+  transcript finds its record, and the cache carries no matrices (the build warns that all of the translated
+  transcripts have no record in the protein FASTA).
 
 ### `--chromosomes`
 
@@ -518,8 +531,8 @@ Ensembl FTP (File Transfer Protocol) site into the build's work directory, under
 `vep_cache_builder_<species>_<assembly>_<release>` name.
 
 The peptides come from the protein FASTA named by `--fasta`, else downloaded the same way
-by `download::resolve_protein_fasta`. With `--genome-fasta`, no `--fasta` and no
-`--include-predictions`, no protein FASTA is read at all.
+by `download::resolve_protein_fasta`. With `--genome-fasta`, no `--fasta`, no
+`--include-predictions` and no `--prediction-db`, no protein FASTA is read at all.
 
 `main` hands the resolved paths to `main::build` as a `BuildInputs`.
 
