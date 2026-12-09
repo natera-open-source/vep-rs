@@ -61,6 +61,12 @@ With `--include-predictions`, which serves human on GRCh37 and GRCh38 alone, the
 - the database `homo_sapiens_variation_<release>_<n>`, `<n>` being `38` for GRCh38 and `37` for GRCh37
 - the tables `translation_md5`, `protein_function_predictions`, `attrib` and `attrib_type`, keyed on the MD5 of the full peptide
 
+## From a local database
+
+`--prediction-db <path>` reads the matrices from the `PolyPhen_SIFT.db` of an Ensembl VEP installation instead of the server, for a build that names its inputs (it is refused beside `--auto` and `--include-predictions`). The table `predictions(md5, analysis, matrix)` is keyed on the peptide's MD5 and carries RefSeq peptides the server's `translation_md5` table lacks, so it is the route for a cache built from a RefSeq GFF3. It supplies the `sift`, `polyphen_humvar` and `polyphen_humdiv` matrices as Ensembl VEP's own database holds them, which differ in part from the server's.
+
+The matrices are found by the MD5 of each transcript's peptide, so the build needs the RefSeq peptides: pass `--fasta` with a protein FASTA whose headers name the transcript, in the form `>NP_001005484.2 pep transcript:NM_001005484.2`. Without `--fasta` the builder downloads Ensembl's `Homo_sapiens.GRCh38.pep.all.fa.gz`, whose records name Ensembl transcripts, so no RefSeq transcript finds its record. The build then warns that all of the translated transcripts have no record in the protein FASTA, and the cache carries no matrices. A run against it fails with `SIFT not available`.
+
 A matrix stays gzip-compressed as the cache stores it and is inflated at the first lookup against its transcript. So a run without `--sift` or `--polyphen` inflates none.
 
 ## A converted cache

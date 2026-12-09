@@ -244,6 +244,13 @@ struct Args {
     #[arg(long)]
     include_predictions: bool,
 
+    /// Read the SIFT/PolyPhen matrices from a local SQLite database, the
+    /// `homo_sapiens.PolyPhen_SIFT.db` of an Ensembl VEP installation, instead of
+    /// Ensembl's MySQL server: the route for a RefSeq transcript set, whose peptides
+    /// the server's translation table lacks. Not combined with `--auto`
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["include_predictions", "auto", "dir_cache", "site"])]
+    prediction_db: Option<PathBuf>,
+
     /// MySQL host for prediction fetching (default: ensembldb.ensembl.org)
     #[arg(long, default_value = predictions::DEFAULT_MYSQL_HOST)]
     mysql_host: String,
@@ -298,6 +305,8 @@ pub enum PredictionSource {
     /// A directory holding the dumps of [`predictions::PREDICTION_TABLES`],
     /// the files an `--auto` installation fetches from the release.
     Dumps(PathBuf),
+    /// An Ensembl VEP `PolyPhen_SIFT.db`, under `--prediction-db`.
+    Sqlite(PathBuf),
 }
 
 /// The variation inputs of a build: the VCFs, the variation database's
@@ -566,8 +575,10 @@ fn named_inputs(
     };
     // The predictions are keyed by the peptide's MD5, so they need the protein
     // FASTA's residues; otherwise a genome stands in for it.
-    let peptides_from_genome =
-        args.fasta.is_none() && args.genome_fasta.is_some() && !args.include_predictions;
+    let peptides_from_genome = args.fasta.is_none()
+        && args.genome_fasta.is_some()
+        && !args.include_predictions
+        && args.prediction_db.is_none();
     let protein_fasta = if peptides_from_genome {
         None
     } else {
@@ -633,7 +644,9 @@ fn named_inputs(
         core_dumps,
         codon_tables,
         genome_fasta: args.genome_fasta.as_deref().map(PathBuf::from),
-        predictions: predictions.map(PredictionSource::Server),
+        predictions: predictions
+            .map(PredictionSource::Server)
+            .or_else(|| args.prediction_db.clone().map(PredictionSource::Sqlite)),
         variations,
         regulatory: (!regulatory.is_empty()).then_some(regulatory),
         work: Some(from.work.clone()),
@@ -817,6 +830,15 @@ pub fn build(inputs: &BuildInputs, output_dir: &Path) -> Result<Built> {
                 dir.display()
             );
             let data = predictions::read_prediction_dumps(peptides_of_the_fasta(), dir)
+                .context("Failed to read the SIFT/PolyPhen predictions")?;
+            Some(data)
+        }
+        Some(PredictionSource::Sqlite(path)) => {
+            info!(
+                "Reading SIFT/PolyPhen predictions from the SQLite database: {}",
+                path.display()
+            );
+            let data = predictions::read_prediction_sqlite(peptides_of_the_fasta(), path)
                 .context("Failed to read the SIFT/PolyPhen predictions")?;
             Some(data)
         }
@@ -1832,6 +1854,29 @@ mod tests {
                 assert_eq!(kind(&argv), Some(ErrorKind::UnknownArgument), "{name}");
             }
         }
+    }
+
+    /// `--prediction-db` is refused beside `--include-predictions` and `--auto`.
+    #[test]
+    fn prediction_db_is_refused_beside_the_server_and_the_installer() {
+        let named = [
+            "--release",
+            "116",
+            "--gff3",
+            "a.gff3",
+            "--assembly",
+            "GRCh38",
+            "--output-dir",
+            "o",
+        ];
+        let with = |extra: &[&str]| parse(&[&named[..], extra].concat());
+        let args = with(&["--prediction-db", "PolyPhen_SIFT.db"]).unwrap();
+        assert_eq!(
+            args.prediction_db.as_deref(),
+            Some(Path::new("PolyPhen_SIFT.db"))
+        );
+        assert!(with(&["--prediction-db", "x", "--include-predictions"]).is_err());
+        assert!(parse(&["--auto", "homo_sapiens", "GRCh38", "--prediction-db", "x"]).is_err());
     }
 
     /// `--auto` takes the species and the assembly as its two values and

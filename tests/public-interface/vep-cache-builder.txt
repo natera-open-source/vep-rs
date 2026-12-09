@@ -1,6 +1,6 @@
 # Written by scripts/check_public_interface.py --update, which reads the tree; the script's opening comment gives the format.
 library	vep_cache_builder
-feature	build	dep:clap dep:mysql dep:reqwest dep:tracing-subscriber
+feature	build	dep:clap dep:mysql dep:reqwest dep:rusqlite dep:tracing-subscriber
 feature	default	build
 module	vep_cache_builder	mod
 module	vep_cache_builder::gene_model	mod

@@ -25,6 +25,14 @@
 //! end, a NUL or a backslash inside the blob follows a backslash and a row
 //! spans as many lines as its blob holds line ends.
 //!
+//! ## The SQLite database
+//!
+//! The `PolyPhen_SIFT.db` of an Ensembl VEP installation holds the matrices in
+//! one table, `predictions(md5, analysis, matrix)`, keyed by the peptide's MD5
+//! and the analysis name, and carries RefSeq peptides the server's translation
+//! table lacks ([`read_prediction_sqlite`]). Its values are Ensembl VEP's own
+//! and differ in part from the server's.
+//!
 //! ## Matrix format
 //!
 //! Each matrix blob is a gzip-compressed binary, the `prediction_matrix`
@@ -290,6 +298,71 @@ pub fn read_prediction_dumps(
     );
     Ok(predictions_by_transcript(&md5_to_transcripts, matrices))
 }
+
+/// The prediction data of each record of `peptide_by_transcript`, read from
+/// the `predictions(md5, analysis, matrix)` table of the SQLite database at
+/// `path`, the `PolyPhen_SIFT.db` of an Ensembl VEP installation: the matrices
+/// stored under the MD5 of a record's peptide for the analyses
+/// [`fetch_predictions`] asks the server for. A peptide the database holds no
+/// matrix of gives a record without one.
+pub fn read_prediction_sqlite(
+    peptide_by_transcript: &HashMap<String, Peptide>,
+    path: &Path,
+) -> Result<HashMap<String, Arc<PeptidePredictions>>> {
+    if peptide_by_transcript.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let md5_to_transcripts = transcripts_by_md5(peptide_by_transcript);
+    let connection = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("Failed to open the prediction database {}", path.display()))?;
+
+    let md5s: Vec<&str> = md5_to_transcripts.keys().map(String::as_str).collect();
+    let analyses = ANALYSES.map(|analysis| format!("'{analysis}'")).join(",");
+    let mut matrices = Vec::new();
+    for chunk in md5s.chunks(SQLITE_BATCH) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let query = format!(
+            "SELECT md5, analysis, matrix FROM predictions \
+             WHERE md5 IN ({placeholders}) AND analysis IN ({analyses})"
+        );
+        let mut statement = connection.prepare(&query).with_context(|| {
+            format!(
+                "{} has no table predictions(md5, analysis, matrix)",
+                path.display()
+            )
+        })?;
+        let mut rows = statement.query(rusqlite::params_from_iter(chunk))?;
+        while let Some(row) = rows.next()? {
+            let md5: String = row.get(0)?;
+            let analysis: String = row.get(1)?;
+            // The column is declared `text` and holds raw bytes, so it is read
+            // as bytes, never as a string.
+            let Some(blob) = row.get_ref(2)?.as_bytes_or_null()? else {
+                continue;
+            };
+            matrices.push((
+                md5,
+                FetchedMatrix {
+                    analysis,
+                    blob: blob.to_vec(),
+                },
+            ));
+        }
+    }
+    info!(
+        "Read {} for {}",
+        counted_as(matrices.len(), "prediction matrix", "prediction matrices"),
+        counted(md5_to_transcripts.len(), "unique MD5")
+    );
+    Ok(predictions_by_transcript(&md5_to_transcripts, matrices))
+}
+
+/// The MD5s one query of [`read_prediction_sqlite`] binds, under SQLite's
+/// limit on the variables of a statement.
+const SQLITE_BATCH: usize = 500;
 
 /// Reads the dump of the matrices table at `path`, gzip when its name ends
 /// `.gz`, through `read_rows_up_to`: three columns a row, the MD5's
@@ -850,5 +923,59 @@ mod tests {
         let read = read_prediction_dumps(&peptides, unnamed.path()).unwrap();
         assert_eq!(read.len(), 3);
         assert!(read.values().all(|matrices| without(matrices)));
+    }
+
+    /// The SQLite database gives each transcript the matrices stored under its
+    /// peptide's MD5, reads a `text` column holding bytes that are not UTF-8 as
+    /// bytes, skips an analysis the cache does not carry, and refuses a file
+    /// without the table.
+    #[test]
+    fn the_sqlite_database_gives_each_transcript_the_matrices_of_its_peptide() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PolyPhen_SIFT.db");
+        let md5 = format!("{:x}", md5::compute("MKV"));
+        let blob: Vec<u8> = vec![0x1f, 0x8b, 0xff, 0x00, 0xfe];
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "CREATE TABLE predictions (md5 text, analysis text, matrix text)",
+                [],
+            )
+            .unwrap();
+        for analysis in ["sift", "polyphen_humvar", "other"] {
+            connection
+                .execute(
+                    "INSERT INTO predictions VALUES (?1, ?2, ?3)",
+                    rusqlite::params![md5, analysis, blob],
+                )
+                .unwrap();
+        }
+        drop(connection);
+
+        let peptides: HashMap<String, Peptide> = [("T1", "MKV"), ("T2", "MKV"), ("T3", "MKW")]
+            .into_iter()
+            .map(|(id, sequence)| (id.to_string(), peptide(sequence)))
+            .collect();
+        let read = read_prediction_sqlite(&peptides, &path).unwrap();
+        let expected = base64::engine::general_purpose::STANDARD.encode(&blob);
+        for id in ["T1", "T2"] {
+            let predictions = &read[id];
+            assert_eq!(predictions.sift.as_ref().unwrap().base64_data, expected);
+            assert_eq!(
+                predictions
+                    .polyphen_humvar
+                    .as_ref()
+                    .unwrap()
+                    .translation_md5,
+                md5
+            );
+            assert!(predictions.polyphen_humdiv.is_none());
+        }
+        assert!(read["T3"].sift.is_none());
+
+        let empty = dir.path().join("empty.db");
+        rusqlite::Connection::open(&empty).unwrap();
+        let error = read_prediction_sqlite(&peptides, &empty).unwrap_err();
+        assert!(error.to_string().contains("has no table predictions"));
     }
 }
