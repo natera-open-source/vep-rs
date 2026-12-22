@@ -225,6 +225,21 @@ impl BuiltinPlugin for BayesDelPlugin {
         if variants.is_empty() {
             return Ok(Some(PrefetchData::new(BatchQueryResult::empty())));
         }
+        if let Some(tabix) = store.as_tabix() {
+            let batch = tabix.query_batch_snv_filtered(
+                variants
+                    .iter()
+                    .filter(|v| self.annotates_variant(v))
+                    .map(|v| {
+                        let (start, end) = Self::span(v);
+                        (table_contig(v, self.assembly), start, end, v)
+                    }),
+                None,
+                ALT_COL,
+                None,
+            )?;
+            return Ok(Some(PrefetchData::new(batch)));
+        }
         let regions: Vec<(&str, u64, u64)> = variants
             .iter()
             .filter(|v| self.annotates_variant(v))
@@ -236,22 +251,27 @@ impl BuiltinPlugin for BayesDelPlugin {
         Ok(Some(PrefetchData::new(store.query_batch(&regions)?)))
     }
 
-    fn annotate(
+    fn supports_chunk_execution(&self) -> bool {
+        true
+    }
+
+    fn annotate_chunk(
         &self,
         variants: &mut [InputVariant],
-        data: PrefetchData,
+        _offset: usize,
+        data: &PrefetchData,
     ) -> Result<(), PluginError> {
-        let batch: BatchQueryResult = data.downcast()?;
+        let batch: &BatchQueryResult = data.downcast_ref()?;
         if batch.is_empty() {
             return Ok(());
         }
-        for variant in variants.iter_mut().filter(|v| self.annotates_variant(v)) {
-            let Some(cell) = self.score_for(&batch, variant) else {
+        for variant in variants.iter_mut() {
+            if !self.annotates_variant(variant) {
+                continue;
+            }
+            let Some(cell) = self.score_for(batch, variant) else {
                 continue;
             };
-            // A matched row lacking its score cell scores as Ensembl VEP's
-            // undefined value, an unmarked empty value here; a present empty
-            // cell is its empty string, which the record names (`BayesDel.pm:151`).
             let is_empty_string = cell.as_ref().is_some_and(String::is_empty);
             variant.set_plugin_value(
                 FIELD.to_string(),
@@ -261,6 +281,14 @@ impl BuiltinPlugin for BayesDelPlugin {
             );
         }
         Ok(())
+    }
+
+    fn annotate(
+        &self,
+        variants: &mut [InputVariant],
+        data: PrefetchData,
+    ) -> Result<(), PluginError> {
+        crate::traits::annotate_in_chunks(self, variants, &data)
     }
 
     fn run_batch(&self, variants: &mut [InputVariant]) -> Result<(), PluginError> {
@@ -427,6 +455,43 @@ mod tests {
             init_message(BayesDelPlugin::new().init(&[format!("file={last_blank}")])),
             format!("BayesDel: could not read headers from {last_blank}")
         );
+    }
+
+    /// A batch annotated side by side on a pool gives each variant the score a
+    /// batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_scores_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(
+            dir.path(),
+            "pool.synthetic.txt.gz",
+            Some("#Chr\tPos\tRef\tAlt\tScore"),
+            &[
+                "21\t5030000\tA\tC\t-0.11111",
+                "21\t5030000\tA\tG\t0.22222",
+                "21\t5030000\tA\tT\t0.33333",
+            ],
+        );
+        let plugin = loaded(&path);
+        let alts: [&[u8]; 4] = [b"C", b"G", b"T", b"A"];
+        let one = |i: usize| {
+            let start = if i % 7 == 6 { 5030001 } else { 5030000 };
+            variant(start, start, b"A", alts[i % 4])
+        };
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| plugin.run_batch(&mut variants)).unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            assert_eq!(
+                written.plugin_data.get(FIELD).cloned(),
+                score(&plugin, one(i)),
+                "variant {i}"
+            );
+        }
+        assert_eq!(variants[0].plugin_data[FIELD], "-0.11111");
     }
 
     /// `BayesDel.pm:151` splits a row into five columns by position; the header's
