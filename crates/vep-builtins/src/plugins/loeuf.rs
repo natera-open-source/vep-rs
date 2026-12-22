@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rayon::prelude::*;
+
 use indexmap::IndexMap;
 use tracing::debug;
 
@@ -134,28 +136,21 @@ struct Contig {
 }
 
 impl Contig {
-    fn of(records: BTreeMap<u64, Vec<TabixRecord>>, layout: Layout) -> Self {
+    /// The rows of `records`, each filed under the key beside it in `keys`.
+    fn of((keys, records): (Vec<u64>, Vec<TabixRecord>), layout: Layout) -> Self {
         let mut longest_span = 0;
-        let rows = records
-            .into_iter()
-            .map(|(filed_at, records)| {
-                let rows = records
-                    .iter()
-                    .map(|record| {
-                        longest_span = longest_span.max(record.end.saturating_sub(record.start));
-                        let text = |index| cell(record, index).map(Box::from);
-                        GeneRow {
-                            end: record.end,
-                            transcript: text(layout.transcript),
-                            gene_id: text(layout.gene_id),
-                            loeuf: text(layout.loeuf),
-                            loeuf_split: layout.loeuf < split_field_count(&record.columns),
-                        }
-                    })
-                    .collect();
-                (filed_at, rows)
-            })
-            .collect();
+        let mut rows: BTreeMap<u64, Vec<GeneRow>> = BTreeMap::new();
+        for (filed_at, record) in keys.into_iter().zip(&records) {
+            longest_span = longest_span.max(record.end.saturating_sub(record.start));
+            let text = |index| cell(record, index).map(Box::from);
+            rows.entry(filed_at).or_default().push(GeneRow {
+                end: record.end,
+                transcript: text(layout.transcript),
+                gene_id: text(layout.gene_id),
+                loeuf: text(layout.loeuf),
+                loeuf_split: layout.loeuf < split_field_count(&record.columns),
+            });
+        }
         Self { rows, longest_span }
     }
 
@@ -437,13 +432,18 @@ impl BuiltinPlugin for LoeufPlugin {
         data: PrefetchData,
     ) -> Result<(), PluginError> {
         let contigs: HashMap<String, Arc<Contig>> = data.downcast()?;
-        for variant in variants.iter_mut().filter(|v| !v.is_structural) {
+        // A variant's rows read the batch's contigs alone, so the variants run
+        // side by side on the run's pool.
+        variants.par_iter_mut().for_each(|variant| {
+            if variant.is_structural {
+                return;
+            }
             let Some(contig) = contigs.get(table_contig(variant, self.assembly)) else {
-                continue;
+                return;
             };
             let records = contig.overlapping(variant.start, variant.end);
             if records.is_empty() {
-                continue;
+                return;
             }
             for tc in &mut variant.transcript_consequences {
                 if !self.annotates_row(tc) || is_flanking_row(tc) {
@@ -457,7 +457,7 @@ impl BuiltinPlugin for LoeufPlugin {
                     }
                 }
             }
-        }
+        });
         Ok(())
     }
 
@@ -748,6 +748,42 @@ mod tests {
             error.contains(&format!("{} not found", tbi.display())),
             "{error}"
         );
+    }
+
+    /// A batch annotated side by side on a pool gives each variant the
+    /// field a batch of that variant alone gives it.
+    #[test]
+    fn a_batch_side_by_side_writes_each_variant_as_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = plugin(&v2_fixture(dir.path()), "gene");
+        let one = |i: usize| match i % 2 {
+            0 => variant(
+                33035000,
+                &[
+                    ("ENST00000389995", SOD1, MISSENSE),
+                    ("ENST00000270142", SOD1, MISSENSE),
+                ],
+            ),
+            _ => variant(
+                30600000,
+                &[("ENST00000546469", "ENSG00000156273", MISSENSE)],
+            ),
+        };
+        let mut variants: Vec<InputVariant> = (0..300).map(one).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| v2.run_batch(&mut variants)).unwrap();
+        for (i, written) in variants.iter().enumerate() {
+            let mut alone = vec![one(i)];
+            v2.run_batch(&mut alone).unwrap();
+            for (row, tc) in written.transcript_consequences.iter().enumerate() {
+                let want = &alone[0].transcript_consequences[row];
+                assert_eq!(tc.plugin_data, want.plugin_data, "variant {i} row {row}");
+                assert_eq!(tc.plugin_empty_strings, want.plugin_empty_strings);
+            }
+        }
     }
 
     /// `LOEUF.pm:184-205`: under `match_by=gene` every record of the span whose
