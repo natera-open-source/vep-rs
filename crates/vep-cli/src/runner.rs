@@ -949,7 +949,12 @@ pub fn write_resolved_config(config: &Config, out: &mut dyn Write) -> anyhow::Re
     let inflaters = inflaters_for(indexed, workers);
     let lines = [
         ("fork", config.fork.resolve(&shape, inflaters).to_string()),
-        ("buffer_size", config.buffer_size.to_string()),
+        (
+            "buffer_size",
+            config
+                .batch_size(config.fork.resolve(&shape, inflaters).max(1))
+                .to_string(),
+        ),
         ("decompression_threads", workers.to_string()),
         (
             "compression_threads",
@@ -2742,7 +2747,11 @@ impl Runner {
 
         info!("Transcript cache: {} (lazy per-chromosome)", self.cache.dir);
 
-        let variation_source = open_variation_source(&self.config, &self.cache)?;
+        let variation_source = open_variation_source(
+            &self.config,
+            &self.cache,
+            variation_source_reads_frequencies(&self.config),
+        )?;
         let sv_source = open_sv_source(&self.config, self.cache.assembly.as_deref())?;
         if sv_source.is_some() {
             self.print_notices(&[crate::sv_source::DUMP_LACKS_NOTICE]);
@@ -3026,7 +3035,7 @@ impl Runner {
         let accumulators =
             (!self.config.no_stats).then(|| stats::RunAccumulators::new(num_threads));
 
-        let batch_size = self.config.buffer_size;
+        let batch_size = self.config.batch_size(num_threads);
         let use_parallel = num_threads > 1;
         let stats_enabled = !(self.config.quiet && self.config.no_stats);
         // `--quiet` silences every line on standard error (BaseVEP.pm:782);
@@ -3692,6 +3701,22 @@ fn reference_contig_entry(
     synonyms.source_chr_name(name, holds)
 }
 
+/// Whether the run's flags, output format, or plugins can read population
+/// frequencies from the variation cache.
+fn variation_source_reads_frequencies(config: &Config) -> bool {
+    config.af
+        || config.af_1kg
+        || config.af_gnomad
+        || config.af_gnomade
+        || config.af_gnomadg
+        || config.max_af
+        || config.check_frequency
+        || config.old_maf
+        || config.output_format == "json"
+        || config.fields.is_some()
+        || !config.plugin.is_empty()
+}
+
 /// The variation source a run reads its co-located variants from: `None`
 /// without `--check_existing` (which the frequency and PubMed flags imply,
 /// `Config.pm:449-452`); otherwise the resolved cache's variation files, opened
@@ -3704,6 +3729,7 @@ fn reference_contig_entry(
 pub(crate) fn open_variation_source(
     config: &Config,
     cache: &ResolvedCache,
+    read_frequencies: bool,
 ) -> anyhow::Result<Option<Arc<VariationSource>>> {
     if !config.check_existing {
         return Ok(None);
@@ -3717,7 +3743,8 @@ pub(crate) fn open_variation_source(
         config.old_maf,
         Arc::clone(&cache.manifest),
     )
-    .map_err(|error| CliError::new("cache", format!("{error:#}")))?;
+    .map_err(|error| CliError::new("cache", format!("{error:#}")))?
+    .map(|source| source.with_read_frequencies(read_frequencies));
     match source {
         Some(source) => {
             info!("Variation cache: {cache_dir} (lazy per-chromosome)");
@@ -4378,7 +4405,7 @@ fn fetch_known_variants(
             variation_source
                 .map(|source| {
                     source
-                        .fetch(batch.iter().map(|v| (v.chr.as_str(), v.start, v.end)))
+                        .fetch(variation_matcher::colocation_spans(batch))
                         .map_err(|error| CliError::new("cache", format!("{error:#}")).into())
                 })
                 .transpose()
@@ -6086,6 +6113,57 @@ mod tests {
         assert!(without_windows.variation.is_none() && without_windows.svs.is_some());
         install_prefetch(&resources, &mut without_windows);
         assert_eq!(lookups(&batch), sequential);
+    }
+
+    /// A structural variant has no co-located known variant
+    /// (`VariationTabix.pm:118`), so a batch reads the variation files ahead for
+    /// its small variants alone.
+    #[test]
+    fn fetch_known_variants_skips_structural_variants_in_variation_cache() {
+        let golden = format!("{}/../../tests/golden/116", env!("CARGO_MANIFEST_DIR"));
+        let cache = format!("{golden}/GRCh38-colocated/json_cache");
+        let variation = Arc::new(
+            VariationSource::open_json_cache(&cache, false)
+                .unwrap()
+                .unwrap(),
+        );
+        let transcripts = Arc::new(LazyTranscriptIndexes::new(&cache, 5_000, 5_000).unwrap());
+        let mut resources = resources_over(transcripts);
+        resources.variation_source = Some(Arc::clone(&variation));
+        let pool = build_thread_pool(2).unwrap();
+
+        let mut sv = parse_vcf_line(
+            "21\t5029900\tsv1\tN\t<DEL>\t.\t.\tEND=5032000;SVTYPE=DEL",
+            true,
+        )
+        .unwrap()
+        .remove(0);
+        assert!(sv.is_structural);
+        sv.vep_skip = false;
+        let snv = parse_vcf_line("21\t5030192\t.\tA\tG\t.\t.\t.", false)
+            .unwrap()
+            .remove(0);
+
+        let (sv_only_var, _) =
+            pool.install(|| fetch_known_variants(&[sv.clone()], &resources, true));
+        let sv_prefetch = sv_only_var.unwrap().unwrap();
+        assert!(
+            sv_prefetch.is_empty(),
+            "structural variant must not trigger variation-cache prefetch"
+        );
+
+        let (mixed_var, _) =
+            pool.install(|| fetch_known_variants(&[sv, snv.clone()], &resources, true));
+        let mixed_prefetch = mixed_var.unwrap().unwrap();
+        assert!(!mixed_prefetch.is_empty());
+        variation.install(mixed_prefetch);
+        assert!(
+            !variation
+                .records_overlapping(&snv.chr, snv.start, snv.end)
+                .unwrap()
+                .is_empty(),
+            "non-structural variant in mixed batch must still be prefetched"
+        );
     }
 
     /// A `###CHR###` file stands for the FASTA's records in byte order, the
@@ -11294,5 +11372,39 @@ mod tests {
             Some(500)
         );
         assert_eq!(config_from(&[]).max_sv_size, Some(10_000_000));
+    }
+
+    #[test]
+    fn variation_source_reads_frequencies_covers_every_frequency_consumer() {
+        assert!(!variation_source_reads_frequencies(&config_from(&[
+            "--check_existing"
+        ])));
+        assert!(!variation_source_reads_frequencies(&config_from(&[
+            "--check_existing",
+            "--pubmed",
+            "--var_synonyms",
+            "--tab",
+        ])));
+        for argv in [
+            &["--af"][..],
+            &["--af_1kg"][..],
+            &["--af_gnomad"][..],
+            &["--af_gnomade"][..],
+            &["--af_gnomadg"][..],
+            &["--max_af"][..],
+            &["--check_frequency"][..],
+            &["--filter_common"][..],
+            &["--check_existing", "--old_maf"][..],
+            &["--everything"][..],
+            &["--check_existing", "--json"][..],
+            &["--check_existing", "--output_format", "JSON"][..],
+            &["--check_existing", "--tab", "--fields", "Location,AF"][..],
+            &["--check_existing", "--plugin", "LoFtool"][..],
+        ] {
+            assert!(
+                variation_source_reads_frequencies(&config_from(argv)),
+                "expected read_frequencies=true for {argv:?}"
+            );
+        }
     }
 }
