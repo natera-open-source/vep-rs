@@ -170,7 +170,7 @@ fn parse_gtf_attributes(
     column: &str,
     with_tags: bool,
 ) -> Result<(HashMap<String, String>, Vec<String>)> {
-    let mut attrs = HashMap::new();
+    let mut attrs: HashMap<String, String> = HashMap::new();
     let mut tag_values = Vec::new();
     let mut tag_repeated = false;
     for piece in column.split(';') {
@@ -198,6 +198,15 @@ fn parse_gtf_attributes(
         };
         if with_tags && key == "tag" {
             tag_values.push(value.clone());
+        }
+        // An NCBI GTF may repeat `exception` on a line; its values are kept as
+        // one list, so a later value hides no earlier one.
+        if key == "exception" {
+            if let Some(list) = attrs.get_mut(key) {
+                list.push(',');
+                list.push_str(&value);
+                continue;
+            }
         }
         attrs.insert(key.to_string(), value);
     }
@@ -361,6 +370,9 @@ pub fn parse_gtf_model(path: &Path, reading: Reading, names: &SequenceNames) -> 
                         protein_id: attribute(&attrs, &["protein_id"]),
                         protein_version: parse_version(Model::Gtf, &attrs, version_keys)
                             .with_context(|| located(path, line_number))?,
+                        ribosomal_slippage: crate::gff3::names_ribosomal_slippage(
+                            attribute(&attrs, &["exception"]).as_deref(),
+                        ),
                         line: line_number,
                     },
                 );
@@ -618,6 +630,40 @@ mod tests {
         for cds in &tr.cds_regions {
             assert_eq!(cds.protein_id.as_deref(), Some("ENSP00000000001"));
             assert_eq!(cds.protein_version, Some(1));
+        }
+    }
+
+    /// A CDS line whose `exception` attribute names `ribosomal slippage`, as an
+    /// NCBI RefSeq GTF writes it, has the mark, before or after another
+    /// `exception` on the same line; the stop codon line and a file without
+    /// the attribute do not.
+    #[test]
+    fn a_cds_line_carries_the_ribosomal_slippage_mark() {
+        let marks = |text: &str| {
+            let model = parse_model(text);
+            transcript(&model.genes, "ENST00000000001")
+                .cds_regions
+                .iter()
+                .map(|c| c.ribosomal_slippage)
+                .collect::<Vec<_>>()
+        };
+        let marked = SEVEN_LINES.replace(
+            "exon_number \"1\"; protein_id",
+            "exon_number \"1\"; exception \"ribosomal slippage\"; protein_id",
+        );
+        assert_eq!(marked.matches("ribosomal slippage").count(), 1);
+        assert_eq!(marks(&marked), [true, false, false]);
+        assert_eq!(marks(SEVEN_LINES), [false, false, false]);
+        // A repeated `exception` attribute keeps the mark in either order.
+        for pair in [
+            "exception \"ribosomal slippage\"; exception \"other\";",
+            "exception \"other\"; exception \"ribosomal slippage\";",
+        ] {
+            let repeated = SEVEN_LINES.replace(
+                "exon_number \"1\"; protein_id",
+                &format!("exon_number \"1\"; {pair} protein_id"),
+            );
+            assert_eq!(marks(&repeated), [true, false, false], "{pair}");
         }
     }
 

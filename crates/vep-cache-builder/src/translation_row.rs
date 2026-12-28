@@ -126,6 +126,7 @@ mod tests {
             phase,
             protein_id: Some(format!("P{line}")),
             protein_version: Some(line as u32),
+            ribosomal_slippage: false,
             line,
         }
     }

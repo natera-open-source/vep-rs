@@ -691,6 +691,14 @@ record: its peptide is translated from the genome when one is given and absent o
 The build's one warning counts the translated transcripts without a record and the records
 set aside. A transcript with no coding sequence keeps the record that names it.
 
+A transcript whose CDS lines carry `exception=ribosomal slippage`, as NCBI RefSeq marks
+PEG10 and OAZ1, takes no record whatever its length. Past the slip its protein is in
+another frame than the coding sequence, and Ensembl VEP's GFF and GTF sources read no
+`exception` attribute: they translate the coding sequence alone, so a row reads both of its
+residues from that frame. A mark on any one CDS line counts. The transcript is built as
+one with no record, with no prediction matrices, and a warning of its own counts such
+records, whatever their length.
+
 ## Step 4: the transcript model is read
 
 `gff3::parse_gff3` reads the gene, transcript, exon and CDS (coding sequence) lines into a

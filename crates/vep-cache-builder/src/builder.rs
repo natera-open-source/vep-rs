@@ -144,6 +144,11 @@ enum RecordUse {
     /// one it translates to ([`fits_coding_sequence`]): the transcript is
     /// built as one with no record.
     SetAside,
+    /// The transcript's CDS lines mark its protein as made by ribosomal
+    /// slippage (`CdsRecord::ribosomal_slippage`): past the slip the record
+    /// is in another frame than the coding sequence, so the transcript is
+    /// built as one with no record.
+    Slipped,
 }
 
 /// Whether a protein FASTA record of `residues` can be the peptide of a
@@ -470,6 +475,7 @@ pub(crate) fn build_transcripts(
     let mut translated = 0usize;
     let mut without_peptide_record = 0usize;
     let mut records_set_aside = 0usize;
+    let mut records_of_slipped_transcripts = 0usize;
     let mut placed_by_row = 0usize;
     let mut unplaced_rows = 0usize;
 
@@ -503,8 +509,10 @@ pub(crate) fn build_transcripts(
                     without_peptide_record += 1;
                 }
             }
-            if cache_tr.record_use == RecordUse::SetAside {
-                records_set_aside += 1;
+            match cache_tr.record_use {
+                RecordUse::SetAside => records_set_aside += 1,
+                RecordUse::Slipped => records_of_slipped_transcripts += 1,
+                RecordUse::Absent | RecordUse::Taken => {}
             }
             match cache_tr.row_use {
                 RowUse::Agrees => {}
@@ -565,6 +573,28 @@ pub(crate) fn build_transcripts(
              neither the coding sequence's whole codons nor one fewer: their peptides are \
              translated from the genome when one is given, else absent, and their versions come \
              from the model or the core dumps, else none"
+        );
+    }
+
+    if records_of_slipped_transcripts > 0 {
+        warn!(
+            "{} of {} whose CDS lines mark ribosomal slippage {} set aside: past the slip \
+             the protein is in another frame than the coding sequence, so {} translated from \
+             the genome when one is given, else absent, and {} no prediction matrices, as \
+             Ensembl VEP's GFF and GTF sources read the coding sequence alone",
+            counted(records_of_slipped_transcripts, "protein FASTA record"),
+            one_or(
+                records_of_slipped_transcripts,
+                "a transcript",
+                "transcripts"
+            ),
+            one_or(records_of_slipped_transcripts, "was", "were"),
+            one_or(
+                records_of_slipped_transcripts,
+                "its peptide is",
+                "their peptides are"
+            ),
+            one_or(records_of_slipped_transcripts, "it takes", "they take")
         );
     }
 
@@ -981,20 +1011,26 @@ fn build_transcript(
     };
 
     // The protein FASTA's peptide carries the translation's sequence edits;
-    // without one, or with one whose length the coding sequence cannot
-    // translate to, the peptide is the translateable sequence's own
-    // translation, as Ensembl VEP reads it off a GFF3 or GTF
+    // without one, with one whose length the coding sequence cannot
+    // translate to, or on a transcript made by ribosomal slippage, the
+    // peptide is the translateable sequence's own translation, as Ensembl VEP reads it off a GFF3 or GTF
     // (`BaseGXF.pm` `_add_translation`, `$translation->seq`).
     let named = protein_sequences
         .and_then(|peptides| record_of(peptides, names, &tr.transcript_id, tr.version));
-    let (record_key, fasta_record) = named
-        .filter(|(_, record)| {
-            coding_bases.is_none_or(|bases| fits_coding_sequence(residues(record).len(), bases))
-        })
-        .unzip();
+    // A protein made by ribosomal slippage is in another frame than the
+    // coding sequence past the slip. Ensembl VEP's GFF and GTF sources read
+    // no `exception` attribute and store the coding sequence's own
+    // translation (`BaseGXF.pm:719-764`), so such a transcript takes no
+    // record whatever its length.
+    let slipped = tr.cds_regions.iter().any(|c| c.ribosomal_slippage);
+    let fitting = named.filter(|(_, record)| {
+        coding_bases.is_none_or(|bases| fits_coding_sequence(residues(record).len(), bases))
+    });
+    let (record_key, fasta_record) = fitting.filter(|_| !slipped).unzip();
     let record_use = match (named, fasta_record) {
         (None, _) => RecordUse::Absent,
         (Some(_), Some(_)) => RecordUse::Taken,
+        (Some(_), None) if slipped => RecordUse::Slipped,
         (Some(_), None) => RecordUse::SetAside,
     };
     let peptide = fasta_record.map(|p| residues(p).to_string()).or_else(|| {
@@ -2018,6 +2054,7 @@ mod tests {
             phase,
             protein_id: None,
             protein_version: None,
+            ribosomal_slippage: false,
             line: 1,
         }
     }
@@ -2816,6 +2853,85 @@ mod tests {
             (RecordUse::Taken, Some("MPKAL".to_string()))
         );
         assert_eq!(used(six_codons(), "MPK"), (RecordUse::SetAside, None));
+    }
+
+    /// A transcript one of whose CDS lines marks ribosomal slippage takes no
+    /// record, whatever its length and residues, and the record counts as
+    /// set aside for the mark: it is built as one with no record,
+    /// so its peptide is the genome's translation, `MPKAL`, and the matrices
+    /// held under the record's key are not taken; without a genome it has no
+    /// peptide. Without the mark, a record of a fitting length is the peptide
+    /// however many of its residues differ from the genome's translation.
+    #[test]
+    fn a_transcript_whose_cds_lines_mark_ribosomal_slippage_takes_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let fasta = genome(dir.path());
+        // The mark stands on the second CDS line alone, as a file may write it
+        // on one segment of the model.
+        let model = |slippage: bool| {
+            let slipped = |c: CdsRecord| CdsRecord {
+                ribosomal_slippage: slippage,
+                ..c
+            };
+            transcript(
+                "21",
+                1,
+                vec![exon(1, 12, 1, 1), exon(21, 30, 1, 2)],
+                vec![cds(4, 12, 1, 0), slipped(cds(21, 29, 1, 0))],
+            )
+        };
+        let predictions = HashMap::from([(
+            "ENST1".to_string(),
+            Arc::new(PeptidePredictions {
+                sift: Some(PredictionBlob {
+                    analysis: "sift".to_string(),
+                    sub_analysis: None,
+                    translation_md5: "md5".to_string(),
+                    base64_data: "matrix".to_string(),
+                }),
+                ..PeptidePredictions::default()
+            }),
+        )]);
+        let built = |slippage: bool, residues: &str, genome: Option<&vep_fasta::IndexedFasta>| {
+            let coding = model(slippage);
+            let proteins = peptides("ENST1", residues);
+            let with_predictions = BuildSources {
+                prediction_data: Some(&predictions),
+                ..sources(&proteins, genome)
+            };
+            let record = build_transcript(&gene(&coding), &coding, &with_predictions, 1).unwrap();
+            let vefc = record.variation_effect_feature_cache;
+            (
+                record.record_use,
+                vefc.peptide,
+                vefc.protein_function_predictions.is_some(),
+            )
+        };
+        for residues in ["MPKAL", "MSQSP"] {
+            assert_eq!(
+                built(true, residues, Some(&fasta)),
+                (RecordUse::Slipped, Some("MPKAL".to_string()), false),
+                "{residues}"
+            );
+            assert_eq!(
+                built(true, residues, None),
+                (RecordUse::Slipped, None, false),
+                "{residues}"
+            );
+            assert_eq!(
+                built(false, residues, Some(&fasta)),
+                (RecordUse::Taken, Some(residues.to_string()), true),
+                "{residues}"
+            );
+        }
+        assert_eq!(
+            built(true, "MPK", Some(&fasta)),
+            (RecordUse::Slipped, Some("MPKAL".to_string()), false)
+        );
+        assert_eq!(
+            built(false, "MPK", Some(&fasta)),
+            (RecordUse::SetAside, Some("MPKAL".to_string()), false)
+        );
     }
 
     /// A stop character that closes a record is not one of its residues: the

@@ -241,3 +241,32 @@ fn the_warning_counts_one_record_set_aside_in_the_singular() {
         assert!(log.contains(line), "{log}");
     }
 }
+
+/// [`MODEL`] with its CDS line marked `exception=ribosomal slippage`, as an
+/// NCBI RefSeq file marks a protein the ribosome makes by slipping one base.
+const SLIPPED_MODEL: &str = "##gff-version 3\n\
+21\tx\tgene\t1\t30\t.\t+\t.\tID=gene:G1;biotype=protein_coding\n\
+21\tx\tmRNA\t1\t30\t.\t+\t.\tID=transcript:T1;Parent=gene:G1;biotype=protein_coding\n\
+21\tx\texon\t1\t30\t.\t+\t.\tParent=transcript:T1\n\
+21\tx\tCDS\t4\t21\t.\t+\t0\tParent=transcript:T1;protein_id=ENSP1;exception=ribosomal slippage\n";
+
+/// A transcript whose CDS line marks ribosomal slippage takes no record, even
+/// one of the coding sequence's length: its peptide is the genome's
+/// translation, the header's version goes unused, and the build warns once
+/// for the record, naming the mark; the length warning stays silent.
+#[test]
+fn a_record_of_a_transcript_marked_for_ribosomal_slippage_is_set_aside() {
+    for record in ["MPKFU", "MSQSP"] {
+        let (transcript, log) = build_model(SLIPPED_MODEL, record, true);
+        assert_eq!(peptide(&transcript), Some(TRANSLATED), "{record}");
+        assert!(transcript["translation"]["version"].is_null(), "{record}");
+        assert!(
+            log.contains(
+                "1 protein FASTA record of a transcript whose CDS lines mark ribosomal \
+                 slippage was set aside"
+            ),
+            "{log}"
+        );
+        assert!(!log.contains("set aside for its length"), "{log}");
+    }
+}
