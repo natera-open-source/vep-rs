@@ -160,6 +160,7 @@ mod tests {
             phase,
             protein_id: None,
             protein_version: None,
+            ribosomal_slippage: false,
             line: 1,
         }
     }

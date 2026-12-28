@@ -217,9 +217,23 @@ pub struct CdsRecord {
     /// takes the core table dumps' version when they hold the translation,
     /// else the protein FASTA header's.
     pub protein_version: Option<u32>,
+    /// Whether the line's `exception` attribute names `ribosomal slippage`,
+    /// as an NCBI RefSeq file marks a protein the ribosome makes by slipping
+    /// one base (PEG10, OAZ1); Ensembl VEP's GFF and GTF sources read no
+    /// such attribute (`BaseGXF.pm` reads none named `exception`).
+    pub ribosomal_slippage: bool,
     /// The record's line in the model's file, counted from 1 with the header
     /// lines: the place a refusal of the transcript's coding sequence names.
     pub line: usize,
+}
+
+/// Whether an `exception` attribute's value, a comma-separated list, holds
+/// the term `ribosomal slippage`, in any letter case and between any blanks.
+pub(crate) fn names_ribosomal_slippage(exception: Option<&str>) -> bool {
+    exception.is_some_and(|list| {
+        list.split(',')
+            .any(|term| term.trim().eq_ignore_ascii_case("ribosomal slippage"))
+    })
 }
 
 /// The transcript model a file holds, which decides the biotype rules.
@@ -1095,6 +1109,9 @@ pub(crate) fn parse_gff3_listing_skipped(
                     protein_id: attribute_text(Model::Gff3, &attrs, &["protein_id"]),
                     protein_version: parse_version(Model::Gff3, &attrs, &["version"])
                         .with_context(|| located(path, line_number))?,
+                    ribosomal_slippage: names_ribosomal_slippage(
+                        attribute_text(Model::Gff3, &attrs, &["exception"]).as_deref(),
+                    ),
                     line: line_number,
                 },
             ),
@@ -3631,6 +3648,37 @@ NC_000017.11\tRefSeq\tcDNA_match\t7668402\t7687550\t.\t-\t.\tID=aln1;Target=NM_0
         let cds = &transcript(&genes, "ENST00000622113").cds_regions[0];
         assert_eq!(cds.protein_id.as_deref(), Some("ENSP00000482040"));
         assert_eq!(cds.protein_version, None);
+    }
+
+    /// A CDS line whose `exception` attribute names `ribosomal slippage`, as an
+    /// NCBI RefSeq file marks PEG10's and OAZ1's, has the mark, as does one
+    /// that writes it in percent encoding or as one term of a list; a line
+    /// with another exception, with a term that only holds the words, or
+    /// with none has no mark.
+    #[test]
+    fn a_cds_line_carries_the_ribosomal_slippage_mark() {
+        let marked = |attribute: &str| {
+            let cds = TPTE_205_CDS.replace(";version=1", &format!(";version=1{attribute}"));
+            let genes = parse(&format!("{TPTE_GENE}{TPTE_205}{TPTE_205_EXON}{cds}"));
+            transcript(&genes, "ENST00000622113")
+                .cds_regions
+                .iter()
+                .map(|c| c.ribosomal_slippage)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(";exception=ribosomal slippage"), [true, true]);
+        assert_eq!(marked(";exception=ribosomal%20slippage"), [true, true]);
+        assert_eq!(
+            marked(";exception=unclassified translation discrepancy"),
+            [false, false]
+        );
+        assert_eq!(marked(""), [false, false]);
+        assert!(names_ribosomal_slippage(Some("Ribosomal Slippage")));
+        assert!(names_ribosomal_slippage(Some(
+            "annotated by transcript or proteomic data, ribosomal slippage"
+        )));
+        assert!(!names_ribosomal_slippage(Some("no ribosomal slippage")));
+        assert!(!names_ribosomal_slippage(None));
     }
 
     /// A phase column that reads as the number 1 or 2 is that number, blanks
