@@ -96,7 +96,7 @@ regex = "1"
 # Allocator: the `vep` binary's default global allocator (vep-cli feature
 # `mimalloc`, on by default). Opt out with
 # `cargo build --no-default-features --bin vep`.
-mimalloc = "0.1"
+mimalloc = "3.7"
 
 # Data structures
 rustc-hash = "2"
