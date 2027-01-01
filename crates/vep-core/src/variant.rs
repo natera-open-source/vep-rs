@@ -799,11 +799,13 @@ impl InputVariant {
         kinds: &[RowKind],
     ) {
         for row in &mut self.transcript_consequences {
-            if kinds.contains(&RowKind::from(row.feature_type)) {
+            if !row.plugin_data.is_empty() && kinds.contains(&RowKind::from(row.feature_type)) {
                 row.remove_plugin_value(&key);
             }
         }
-        self.plugin_empty_strings.retain(|marked| *marked != key);
+        if !self.plugin_empty_strings.is_empty() {
+            self.plugin_empty_strings.retain(|marked| *marked != key);
+        }
         if empty_string && value.is_empty() {
             self.plugin_empty_strings.push(key.clone());
         }
@@ -2205,6 +2207,42 @@ pub fn colocated_in_output_order(variants: &[ColocatedVariant]) -> Vec<&Colocate
 mod tests {
     use super::*;
     use crate::consequence::FeatureType;
+
+    /// The writers print plugin values in the order the plugins wrote them,
+    /// so the map keeps that order through lookups, a rewrite and the
+    /// JSON serialization.
+    #[test]
+    fn plugin_values_keep_the_order_the_plugins_wrote_them() {
+        let mut variant = InputVariant::new("21".into(), 100, 100, b"G".to_vec(), b"T".to_vec());
+        for (key, value) in [
+            ("REVEL", "0.5"),
+            ("CADD_PHRED", "21"),
+            ("AM_class", "likely"),
+        ] {
+            variant
+                .plugin_data
+                .insert(key.to_string(), value.to_string());
+        }
+        variant
+            .plugin_data
+            .insert("REVEL".to_string(), "0.9".to_string());
+        assert_eq!(
+            variant.plugin_data.get("CADD_PHRED").map(String::as_str),
+            Some("21")
+        );
+        assert_eq!(
+            variant
+                .plugin_data
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["REVEL", "CADD_PHRED", "AM_class"]
+        );
+        assert_eq!(
+            serde_json::to_string(&variant.plugin_data).unwrap(),
+            r#"{"REVEL":"0.9","CADD_PHRED":"21","AM_class":"likely"}"#
+        );
+    }
 
     /// Ensembl VEP keeps a record's END as the text written (BaseVCF4.pm:307-308)
     /// and reads it as a number only to test it (`looks_like_number`,
