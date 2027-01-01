@@ -20,7 +20,6 @@ use vep_io::output::fields::{
 #[cfg(feature = "parquet")]
 use vep_io::output::parquet::RowBatchBuilder;
 use vep_io::output::tab::render_tab_record;
-use vep_io::OutputFormatter;
 
 /// What a render task accumulates for one chunk of units: the bytes of a text
 /// format, or the typed rows of the Parquet format.
@@ -69,11 +68,12 @@ impl ChunkOutput {
 }
 
 /// Whether [`render_record`] leaves the record's rows in the caller's buffer:
-/// the default, tab and Parquet renderers fill it as they write; the VCF and
-/// JSON formatters order the rows inside their own calls and leave it as it was.
+/// the default, JSON, tab and Parquet renderers fill it as they write; the VCF
+/// formatter orders the rows inside its own call and leaves it as it was.
 pub(crate) fn fills_rows(ctx: &WriteContext<'_>) -> bool {
     match ctx.output_format {
-        "vcf" | "json" => false,
+        "vcf" => false,
+        "json" => ctx.json_formatter.is_some(),
         "tab" => ctx.tab_formatter.is_some_and(|f| !f.columns().is_empty()),
         _ => true,
     }
@@ -109,24 +109,32 @@ fn render_text_record<'a>(
 ) -> anyhow::Result<()> {
     // Bytes rather than text, so a VCF input's line that is not UTF-8 keeps
     // the bytes it was read from.
-    let lines = match ctx.output_format {
-        "vcf" => ctx.vcf_formatter.map(|f| f.format_record_bytes(record)),
-        "json" => ctx.json_formatter.map(|f| f.format_record_bytes(record)),
+    match ctx.output_format {
+        "vcf" => {
+            if let Some(formatter) = ctx.vcf_formatter {
+                if !record.is_empty() {
+                    formatter.append_record_bytes(out, record, rows);
+                    out.push(b'\n');
+                }
+            }
+            Ok(())
+        }
+        "json" => {
+            if let Some(formatter) = ctx.json_formatter {
+                if formatter.append_record_bytes(out, record, rows) {
+                    out.push(b'\n');
+                }
+            }
+            Ok(())
+        }
         "tab" => {
             if let Some(formatter) = ctx.tab_formatter {
                 render_tab_record(out, record, formatter, rows);
             }
-            return Ok(());
+            Ok(())
         }
-        _ => return render_default_record(out, record, ctx.extra_plan, rows),
-    };
-    if let Some(lines) = lines {
-        for line in lines.map_err(|e| anyhow::anyhow!("{}", e))? {
-            out.extend_from_slice(&line);
-            out.push(b'\n');
-        }
+        _ => render_default_record(out, record, ctx.extra_plan, rows),
     }
-    Ok(())
 }
 
 /// Where an allele's rows left the columns that depend on the allele alone, as
