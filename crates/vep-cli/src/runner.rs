@@ -949,7 +949,12 @@ pub fn write_resolved_config(config: &Config, out: &mut dyn Write) -> anyhow::Re
     let inflaters = inflaters_for(indexed, workers);
     let lines = [
         ("fork", config.fork.resolve(&shape, inflaters).to_string()),
-        ("buffer_size", config.buffer_size.to_string()),
+        (
+            "buffer_size",
+            config
+                .batch_size(config.fork.resolve(&shape, inflaters).max(1))
+                .to_string(),
+        ),
         ("decompression_threads", workers.to_string()),
         (
             "compression_threads",
@@ -2064,6 +2069,7 @@ impl Runner {
         reference_fasta: Option<Arc<vep_fasta::IndexedFasta>>,
         compute_hgvs: bool,
         builtin: &BuiltinRegistry,
+        has_dylib_plugins: bool,
     ) -> vep_effects::EffectsConfig {
         let mut effects = vep_effects::EffectsConfig::default();
         effects.upstream_distance = self.config.distance.0;
@@ -2071,7 +2077,11 @@ impl Runner {
         effects.reference_fasta = reference_fasta;
         effects.enable_indel_3prime_shift = self.config.shift_3prime;
         effects.hgvs = hgvs_options(&self.config);
-        effects.loftee_context = loftee_context_rows(builtin);
+        effects.loftee_context = if has_dylib_plugins {
+            loftee_context_rows(builtin)
+        } else {
+            vep_effects::LofteeContextRows::None
+        };
         effects.context_sequences = context_sequence_rows(builtin);
         effects.compute_hgvs = compute_hgvs;
         effects.compute_exon_intron_numbers = needs_exon_intron_numbers(&self.config);
@@ -2724,8 +2734,12 @@ impl Runner {
         let LoadedPlugins { builtin, dylib } =
             self.load_plugins(reference_fasta.clone(), checks.hgvs)?;
 
-        let effects_config =
-            Arc::new(self.effects_config(reference_fasta.clone(), checks.hgvs, &builtin));
+        let effects_config = Arc::new(self.effects_config(
+            reference_fasta.clone(),
+            checks.hgvs,
+            &builtin,
+            dylib.plugin_count() > 0,
+        ));
 
         let builtin_plugins = Arc::new(builtin);
         let dylib_plugins = Arc::new(dylib);
@@ -2742,7 +2756,11 @@ impl Runner {
 
         info!("Transcript cache: {} (lazy per-chromosome)", self.cache.dir);
 
-        let variation_source = open_variation_source(&self.config, &self.cache)?;
+        let variation_source = open_variation_source(
+            &self.config,
+            &self.cache,
+            variation_source_reads_frequencies(&self.config),
+        )?;
         let sv_source = open_sv_source(&self.config, self.cache.assembly.as_deref())?;
         if sv_source.is_some() {
             self.print_notices(&[crate::sv_source::DUMP_LACKS_NOTICE]);
@@ -3026,7 +3044,7 @@ impl Runner {
         let accumulators =
             (!self.config.no_stats).then(|| stats::RunAccumulators::new(num_threads));
 
-        let batch_size = self.config.buffer_size;
+        let batch_size = self.config.batch_size(num_threads);
         let use_parallel = num_threads > 1;
         let stats_enabled = !(self.config.quiet && self.config.no_stats);
         // `--quiet` silences every line on standard error (BaseVEP.pm:782);
@@ -3692,6 +3710,22 @@ fn reference_contig_entry(
     synonyms.source_chr_name(name, holds)
 }
 
+/// Whether the run's flags, output format, or plugins can read population
+/// frequencies from the variation cache.
+fn variation_source_reads_frequencies(config: &Config) -> bool {
+    config.af
+        || config.af_1kg
+        || config.af_gnomad
+        || config.af_gnomade
+        || config.af_gnomadg
+        || config.max_af
+        || config.check_frequency
+        || config.old_maf
+        || config.output_format == "json"
+        || config.fields.is_some()
+        || !config.plugin.is_empty()
+}
+
 /// The variation source a run reads its co-located variants from: `None`
 /// without `--check_existing` (which the frequency and PubMed flags imply,
 /// `Config.pm:449-452`); otherwise the resolved cache's variation files, opened
@@ -3704,6 +3738,7 @@ fn reference_contig_entry(
 pub(crate) fn open_variation_source(
     config: &Config,
     cache: &ResolvedCache,
+    read_frequencies: bool,
 ) -> anyhow::Result<Option<Arc<VariationSource>>> {
     if !config.check_existing {
         return Ok(None);
@@ -3717,7 +3752,8 @@ pub(crate) fn open_variation_source(
         config.old_maf,
         Arc::clone(&cache.manifest),
     )
-    .map_err(|error| CliError::new("cache", format!("{error:#}")))?;
+    .map_err(|error| CliError::new("cache", format!("{error:#}")))?
+    .map(|source| source.with_read_frequencies(read_frequencies));
     match source {
         Some(source) => {
             info!("Variation cache: {cache_dir} (lazy per-chromosome)");
@@ -4154,6 +4190,20 @@ impl AnnotationResources {
         !self.builtin_plugins.is_empty() || self.dylib_plugins.plugin_count() > 0
     }
 
+    /// Whether built-in plugins can fuse into a single chunk pass with
+    /// annotation and rendering (chunk-capable built-ins only, no dylib
+    /// plugins, no `--custom` sources).
+    pub(crate) fn can_fuse_builtin_plugins(&self) -> bool {
+        !self.builtin_plugins.is_empty()
+            && self.dylib_plugins.plugin_count() == 0
+            && !self.custom_sources_active()
+            && self.builtin_plugins.all_chunk_capable()
+    }
+
+    pub(crate) fn builtin_plugins(&self) -> &vep_builtins::BuiltinRegistry {
+        &self.builtin_plugins
+    }
+
     /// Whether any `--custom` source annotates a batch; like a plugin, a
     /// source sees a whole batch at once.
     pub(crate) fn custom_sources_active(&self) -> bool {
@@ -4317,6 +4367,12 @@ pub(crate) struct BatchPrefetch {
     pub(crate) transcripts: Arc<BatchTranscripts>,
 }
 
+impl BatchPrefetch {
+    pub(crate) fn take_plugins(&mut self) -> Option<vep_builtins::PluginPrefetch> {
+        self.plugins.take()
+    }
+}
+
 /// Reads ahead a batch's sources in parallel on `pool`, the pool `--fork`
 /// sized and never rayon's global one, under one `join` tree: the variation
 /// windows (when `variation` asks; the `--check_frequency` stage reads its own
@@ -4378,7 +4434,7 @@ fn fetch_known_variants(
             variation_source
                 .map(|source| {
                     source
-                        .fetch(batch.iter().map(|v| (v.chr.as_str(), v.start, v.end)))
+                        .fetch(variation_matcher::colocation_spans(batch))
                         .map_err(|error| CliError::new("cache", format!("{error:#}")).into())
                 })
                 .transpose()
@@ -4460,13 +4516,23 @@ impl RecordWarnings {
     /// record it names, and one naming no record of the slice among those
     /// that follow the records' warnings.
     pub(crate) fn place(&mut self, variants: &[InputVariant], held: Vec<Held>) {
+        self.place_with_ids(variants.iter().map(|v| v.input_record), held);
+    }
+
+    /// Same as [`Self::place`] using pre-extracted `input_record` IDs so a
+    /// fused pass can free variants on worker threads before placing warnings.
+    pub(crate) fn place_by_ids(&mut self, input_records: &[u64], held: Vec<Held>) {
+        self.place_with_ids(input_records.iter().copied(), held);
+    }
+
+    fn place_with_ids(&mut self, input_records: impl Iterator<Item = u64>, held: Vec<Held>) {
         if held.is_empty() {
             return;
         }
         let mut first_of_record: HashMap<u64, usize> = HashMap::new();
-        for (index, variant) in variants.iter().enumerate() {
-            if variant.input_record != 0 {
-                first_of_record.entry(variant.input_record).or_insert(index);
+        for (index, record_id) in input_records.enumerate() {
+            if record_id != 0 {
+                first_of_record.entry(record_id).or_insert(index);
             }
         }
         for Held { input_record, text } in held {
@@ -5159,6 +5225,89 @@ pub(crate) fn intergenic_shift(
     Some(shifted.map_or(0, |(start, _)| start - variant.start))
 }
 
+/// Runs only the consequence annotation pass (without plugins or custom
+/// sources) and `apply_record_rules`, returning the consequence warnings.
+pub(crate) fn annotate_consequences_only(
+    batch: &mut [InputVariant],
+    resources: &AnnotationResources,
+    transcripts: &BatchTranscripts,
+    pool: &ThreadPool,
+    use_parallel: bool,
+    stats: &PipelineStats,
+    stats_enabled: bool,
+) -> anyhow::Result<RecordWarnings> {
+    let failure = ReadFailure::default();
+    // The events each variant's annotation raised, under the variant's index:
+    // held on the thread that annotates it, so the pass reports them in record
+    // order and not as its threads reach them.
+    let drawn: Mutex<Vec<(usize, String)>> = Mutex::default();
+    let run_one = |index: usize, variant: &mut InputVariant| -> u64 {
+        let (csqs, events) = crate::warnings::holding_events(|| {
+            annotate_one(variant, resources, transcripts, &failure)
+        });
+        if !events.is_empty() {
+            drawn
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(events.into_iter().map(|text| (index, text)));
+        }
+        csqs
+    };
+    if use_parallel {
+        if stats_enabled {
+            let (vars, csqs) = pool.install(|| {
+                batch
+                    .par_iter_mut()
+                    .with_min_len(32)
+                    .enumerate()
+                    .map(|(index, v)| (1u64, run_one(index, v)))
+                    .reduce(|| (0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1))
+            });
+            stats.variants_processed.fetch_add(vars, Ordering::Relaxed);
+            stats
+                .consequences_calculated
+                .fetch_add(csqs, Ordering::Relaxed);
+        } else {
+            pool.install(|| {
+                batch
+                    .par_iter_mut()
+                    .with_min_len(32)
+                    .enumerate()
+                    .for_each(|(index, v)| {
+                        run_one(index, v);
+                    });
+            });
+        }
+    } else if stats_enabled {
+        let mut vars = 0u64;
+        let mut csqs = 0u64;
+        for (index, v) in batch.iter_mut().enumerate() {
+            csqs += run_one(index, v);
+            vars += 1;
+        }
+        stats.variants_processed.fetch_add(vars, Ordering::Relaxed);
+        stats
+            .consequences_calculated
+            .fetch_add(csqs, Ordering::Relaxed);
+    } else {
+        batch.iter_mut().enumerate().for_each(|(index, v)| {
+            run_one(index, v);
+        });
+    }
+    let mut warnings = RecordWarnings::default();
+    for (index, text) in drawn
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        warnings.push(index, text);
+    }
+    // A read failure the lookups recorded ends the run before this batch is
+    // rendered.
+    check_variation_reads(&failure)?;
+    apply_record_rules(batch, None);
+    Ok(warnings)
+}
+
 /// Annotate a batch of variants, optionally in parallel using rayon.
 ///
 /// When `use_parallel` is true, uses `par_iter_mut` to distribute annotation
@@ -5184,7 +5333,7 @@ pub(crate) fn intergenic_shift(
 /// (`vep_core::warning_hold`) and none reaches the warnings file ahead of the
 /// batch.
 pub(crate) fn annotate_batch(
-    batch: &mut Vec<InputVariant>,
+    batch: &mut [InputVariant],
     resources: &AnnotationResources,
     pool: &ThreadPool,
     use_parallel: bool,
@@ -5205,71 +5354,15 @@ pub(crate) fn annotate_batch(
     // thread that runs each pass.
     let mut held: Vec<Held> = Vec::new();
 
-    let failure = ReadFailure::default();
-    // The events each variant's annotation raised, under the variant's index:
-    // held on the thread that annotates it, so the pass reports them in record
-    // order and not as its threads reach them.
-    let drawn: Mutex<Vec<(usize, String)>> = Mutex::default();
-    let annotate_one = |index: usize, variant: &mut InputVariant| -> u64 {
-        let (csqs, events) = crate::warnings::holding_events(|| {
-            annotate_one(variant, resources, transcripts, &failure)
-        });
-        if !events.is_empty() {
-            drawn
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .extend(events.into_iter().map(|text| (index, text)));
-        }
-        csqs
-    };
-
-    if use_parallel {
-        if stats_enabled {
-            let (vars, csqs) = pool.install(|| {
-                batch
-                    .par_iter_mut()
-                    .enumerate()
-                    .map(|(index, v)| (1u64, annotate_one(index, v)))
-                    .reduce(|| (0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1))
-            });
-            stats.variants_processed.fetch_add(vars, Ordering::Relaxed);
-            stats
-                .consequences_calculated
-                .fetch_add(csqs, Ordering::Relaxed);
-        } else {
-            pool.install(|| {
-                batch.par_iter_mut().enumerate().for_each(|(index, v)| {
-                    annotate_one(index, v);
-                });
-            });
-        }
-    } else if stats_enabled {
-        let mut vars = 0u64;
-        let mut csqs = 0u64;
-        for (index, v) in batch.iter_mut().enumerate() {
-            csqs += annotate_one(index, v);
-            vars += 1;
-        }
-        stats.variants_processed.fetch_add(vars, Ordering::Relaxed);
-        stats
-            .consequences_calculated
-            .fetch_add(csqs, Ordering::Relaxed);
-    } else {
-        batch.iter_mut().enumerate().for_each(|(index, v)| {
-            annotate_one(index, v);
-        });
-    }
-    let mut warnings = RecordWarnings::default();
-    for (index, text) in drawn
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-    {
-        warnings.push(index, text);
-    }
-    // A read failure the lookups recorded ends the run before this batch is
-    // rendered.
-    check_variation_reads(&failure)?;
-    apply_record_rules(batch, None);
+    let mut warnings = annotate_consequences_only(
+        batch,
+        resources,
+        transcripts,
+        pool,
+        use_parallel,
+        stats,
+        stats_enabled,
+    )?;
     let annotation_elapsed = annotation_phase_start.elapsed();
     debug!(
         batch_size = batch_len,
@@ -5352,9 +5445,10 @@ fn one_turn_on(variant: &InputVariant, length: u64) -> InputVariant {
     moved
 }
 
-/// Least capacity a variant's `transcript_consequences` takes with its first
-/// row: a locus overlaps a handful of transcripts and rarely more than sixteen.
-const TRANSCRIPT_ROWS_CAPACITY: usize = 16;
+/// Capacity a variant's `transcript_consequences` takes at its first row: most
+/// loci overlap a handful of transcripts, so reserving four avoids excess
+/// pre-allocation per variant across large batches.
+const TRANSCRIPT_ROWS_CAPACITY: usize = 4;
 
 /// Transcripts a variant's search lists without a heap allocation; the list
 /// holds one borrowed handle a transcript.
@@ -6086,6 +6180,57 @@ mod tests {
         assert!(without_windows.variation.is_none() && without_windows.svs.is_some());
         install_prefetch(&resources, &mut without_windows);
         assert_eq!(lookups(&batch), sequential);
+    }
+
+    /// A structural variant has no co-located known variant
+    /// (`VariationTabix.pm:118`), so a batch reads the variation files ahead for
+    /// its small variants alone.
+    #[test]
+    fn fetch_known_variants_skips_structural_variants_in_variation_cache() {
+        let golden = format!("{}/../../tests/golden/116", env!("CARGO_MANIFEST_DIR"));
+        let cache = format!("{golden}/GRCh38-colocated/json_cache");
+        let variation = Arc::new(
+            VariationSource::open_json_cache(&cache, false)
+                .unwrap()
+                .unwrap(),
+        );
+        let transcripts = Arc::new(LazyTranscriptIndexes::new(&cache, 5_000, 5_000).unwrap());
+        let mut resources = resources_over(transcripts);
+        resources.variation_source = Some(Arc::clone(&variation));
+        let pool = build_thread_pool(2).unwrap();
+
+        let mut sv = parse_vcf_line(
+            "21\t5029900\tsv1\tN\t<DEL>\t.\t.\tEND=5032000;SVTYPE=DEL",
+            true,
+        )
+        .unwrap()
+        .remove(0);
+        assert!(sv.is_structural);
+        sv.vep_skip = false;
+        let snv = parse_vcf_line("21\t5030192\t.\tA\tG\t.\t.\t.", false)
+            .unwrap()
+            .remove(0);
+
+        let (sv_only_var, _) =
+            pool.install(|| fetch_known_variants(&[sv.clone()], &resources, true));
+        let sv_prefetch = sv_only_var.unwrap().unwrap();
+        assert!(
+            sv_prefetch.is_empty(),
+            "structural variant must not trigger variation-cache prefetch"
+        );
+
+        let (mixed_var, _) =
+            pool.install(|| fetch_known_variants(&[sv, snv.clone()], &resources, true));
+        let mixed_prefetch = mixed_var.unwrap().unwrap();
+        assert!(!mixed_prefetch.is_empty());
+        variation.install(mixed_prefetch);
+        assert!(
+            !variation
+                .records_overlapping(&snv.chr, snv.start, snv.end)
+                .unwrap()
+                .is_empty(),
+            "non-structural variant in mixed batch must still be prefetched"
+        );
     }
 
     /// A `###CHR###` file stands for the FASTA's records in byte order, the
@@ -7354,7 +7499,7 @@ mod tests {
             let checks = fasta_setup_checks(&runner.config, fasta.is_some()).unwrap();
             let LoadedPlugins { builtin, .. } =
                 runner.load_plugins(fasta.clone(), checks.hgvs).unwrap();
-            let built = runner.effects_config(fasta, checks.hgvs, &builtin);
+            let built = runner.effects_config(fasta, checks.hgvs, &builtin, false);
             let same_fasta = built.reference_fasta.as_ref().map(Arc::as_ptr)
                 == default.reference_fasta.as_ref().map(Arc::as_ptr);
             [
@@ -10366,7 +10511,9 @@ mod tests {
     fn annotate_variant_reserves_its_rows_once_and_keeps_the_search_order() {
         let config = vep_effects::EffectsConfig::default();
         let cases = [
-            (1, 16),
+            (1, TRANSCRIPT_ROWS_CAPACITY),
+            (TRANSCRIPT_ROWS_CAPACITY, TRANSCRIPT_ROWS_CAPACITY),
+            (TRANSCRIPT_ROWS_CAPACITY + 1, TRANSCRIPT_ROWS_CAPACITY * 2),
             (16, 16),
             (17, 32),
             (OVERLAPPING_INLINE, 32),
@@ -11294,5 +11441,39 @@ mod tests {
             Some(500)
         );
         assert_eq!(config_from(&[]).max_sv_size, Some(10_000_000));
+    }
+
+    #[test]
+    fn variation_source_reads_frequencies_covers_every_frequency_consumer() {
+        assert!(!variation_source_reads_frequencies(&config_from(&[
+            "--check_existing"
+        ])));
+        assert!(!variation_source_reads_frequencies(&config_from(&[
+            "--check_existing",
+            "--pubmed",
+            "--var_synonyms",
+            "--tab",
+        ])));
+        for argv in [
+            &["--af"][..],
+            &["--af_1kg"][..],
+            &["--af_gnomad"][..],
+            &["--af_gnomade"][..],
+            &["--af_gnomadg"][..],
+            &["--max_af"][..],
+            &["--check_frequency"][..],
+            &["--filter_common"][..],
+            &["--check_existing", "--old_maf"][..],
+            &["--everything"][..],
+            &["--check_existing", "--json"][..],
+            &["--check_existing", "--output_format", "JSON"][..],
+            &["--check_existing", "--tab", "--fields", "Location,AF"][..],
+            &["--check_existing", "--plugin", "LoFtool"][..],
+        ] {
+            assert!(
+                variation_source_reads_frequencies(&config_from(argv)),
+                "expected read_frequencies=true for {argv:?}"
+            );
+        }
     }
 }
