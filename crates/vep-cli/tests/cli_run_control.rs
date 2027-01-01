@@ -3914,7 +3914,7 @@ fn no_progress_silences_the_progress_line_and_keeps_info() {
 /// A progress line is due each time the count of annotated variants passes
 /// another 10,000: 25,000 records print exactly `\rProcessed 10000 variants...`
 /// and `\rProcessed 20000 variants...` on both coordinators, the batched one as
-/// its count grows by whole batches of 5,000 (`progress_due`), the streaming
+/// its count grows by whole batches, each multiple it passes (`progress_due`), the streaming
 /// one as its tasks finish (`multiple_passed`), the second line after its last
 /// batch is handed out. 12,000 records, all handed out before 10,000 of them
 /// are done, print the one line in both modes. `--quiet` prints nothing at all
@@ -3938,6 +3938,14 @@ fn progress_line_appears_every_ten_thousand_variants_unless_quiet_or_no_progress
             progress_counts(&stderr),
             [10_000, 20_000],
             "{mode}:\n{stderr}"
+        );
+        // A batch of 7,000 passes 10,000 and 20,000 inside a batch, and the
+        // lines still name the multiples.
+        let stderr = run(&args, &["--pipeline_mode", mode, "--buffer_size", "7000"]);
+        assert_eq!(
+            progress_counts(&stderr),
+            [10_000, 20_000],
+            "{mode}, 7,000 a batch:\n{stderr}"
         );
         assert!(
             summary_line(&stderr).starts_with("Processed 25000 variants ("),
@@ -4719,6 +4727,27 @@ fn buffer_size_changes_no_output() {
         outputs[1], outputs[2],
         "--buffer_size 7 against the default"
     );
+}
+
+/// `--auto_buffer_size` changes no row, alone or beside `--buffer_size`.
+#[test]
+fn auto_buffer_size_changes_no_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = |name: &str, extra: &[&str]| {
+        let out = dir.path().join(name);
+        let flags = [&["-o", out.to_str().unwrap()], extra].concat();
+        let output = run_control(&flags, dir.path());
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        data_lines(&std::fs::read_to_string(&out).unwrap())
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let default = rows("default.txt", &[]);
+    assert!(default.len() > 30, "the run annotates");
+    assert_eq!(rows("auto.txt", &["--auto_buffer_size"]), default);
+    let both = ["--auto_buffer_size", "--buffer_size", "7"];
+    assert_eq!(rows("both.txt", &both), default);
 }
 
 /// `--decompression_threads` sets the BGZF block reader's worker count and
