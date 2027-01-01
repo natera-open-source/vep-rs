@@ -961,6 +961,9 @@ pub struct Config {
     pub assembly: Option<String>,
 
     pub buffer_size: usize,
+    /// `--auto_buffer_size`: [`Config::batch_size`] sizes a batch from the
+    /// annotation threads and the available memory instead of `buffer_size`.
+    pub(crate) auto_buffer_size: bool,
     /// The `--max_sv_size` limit; `None` is the flag's `-1`, no limit. Ensembl VEP
     /// 116 drops a record whose span, end minus start, is wider before annotation
     /// and writes nothing for it in any format (`Parser.pm` `validate_vf`), a
@@ -1588,6 +1591,7 @@ impl Config {
             species: args.species,
             assembly: state.scalar("assembly").map(str::to_string),
             buffer_size: args.buffer_size,
+            auto_buffer_size: args.auto_buffer_size,
             max_sv_size: u64::try_from(args.max_sv_size).ok(),
             fork: Fork::from_raw(args.fork),
             // clap validated the text with `decompression_threads_text`.
@@ -1779,7 +1783,8 @@ impl Default for Config {
             shift_length: false,
             species: "homo_sapiens".to_string(),
             assembly: None,
-            buffer_size: 5000,
+            buffer_size: DEFAULT_BUFFER_SIZE,
+            auto_buffer_size: false,
             max_sv_size: Some(vep_core::sv_record::DEFAULT_MAX_SV_SIZE),
             fork: Fork::Auto,
             decompression_threads: DECOMPRESSION_THREADS_DEFAULT,
@@ -2427,6 +2432,115 @@ impl FromStr for WriterStrategy {
     }
 }
 
+/// Ensembl VEP's `--buffer_size` default (`Config.pm` line 300), and the
+/// smallest batch [`Config::batch_size`] chooses.
+pub(crate) const DEFAULT_BUFFER_SIZE: usize = 5000;
+/// The variants a batch holds per annotation thread under
+/// `--auto_buffer_size`: a larger batch leaves the pool's workers less idle at its end.
+const BATCH_VARIANTS_PER_THREAD: usize = 500;
+/// The largest batch [`Config::batch_size`] chooses.
+const MAX_AUTO_BATCH: usize = 50_000;
+/// The memory each further variant of a batch adds to a run's peak: about 700 kB
+/// at the default `--pipeline_depth` of 8, and 650 kB at 2, on genome-wide ClinVar
+/// with 26 plugins.
+const BATCH_BYTES_PER_VARIANT: u64 = 800_000;
+
+impl Config {
+    /// The records a batch holds on `threads` annotation threads: `--buffer_size`,
+    /// or under `--auto_buffer_size` [`batch_size_for`] on the memory this run may
+    /// use.
+    pub(crate) fn batch_size(&self, threads: usize) -> usize {
+        if self.auto_buffer_size {
+            batch_size_for(threads, available_memory_bytes())
+        } else {
+            self.buffer_size
+        }
+    }
+}
+
+/// The batch size under `--auto_buffer_size`: [`BATCH_VARIANTS_PER_THREAD`] per
+/// thread between [`DEFAULT_BUFFER_SIZE`] and [`MAX_AUTO_BATCH`], lowered so a
+/// batch of [`BATCH_BYTES_PER_VARIANT`] variants fits in an eighth of
+/// `available` bytes; [`DEFAULT_BUFFER_SIZE`] where the memory is unknown.
+pub(crate) fn batch_size_for(threads: usize, available: Option<u64>) -> usize {
+    let Some(available) = available else {
+        return DEFAULT_BUFFER_SIZE;
+    };
+    let fits = usize::try_from(available / 8 / BATCH_BYTES_PER_VARIANT).unwrap_or(usize::MAX);
+    threads
+        .saturating_mul(BATCH_VARIANTS_PER_THREAD)
+        .min(MAX_AUTO_BATCH)
+        .min(fits)
+        .max(DEFAULT_BUFFER_SIZE)
+}
+
+/// The memory this process may still use on Linux: `MemAvailable` of
+/// `/proc/meminfo`, lowered to the cgroup limit's headroom where one is set.
+/// `None` elsewhere, or where neither file reads.
+fn available_memory_bytes() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    let available = kib.saturating_mul(1024);
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let headroom = cgroup_headroom(std::path::Path::new("/sys/fs/cgroup"), &own);
+    Some(headroom.map_or(available, |headroom| available.min(headroom)))
+}
+
+/// The least headroom of the memory limits set on this process under the cgroup
+/// mount `root`, or `None` where none is set. `own` is `/proc/self/cgroup`: its
+/// `0::<path>` line names the process's cgroup v2 directory and its `memory`
+/// controller line names the cgroup v1 directory, whose limit may stand on any
+/// directory above it, as a Slurm job's does.
+fn cgroup_headroom(root: &std::path::Path, own: &str) -> Option<u64> {
+    let read = |path: std::path::PathBuf| -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    // cgroup v2 names no limit with `max`, which does not parse; v1 writes a
+    // limit near `i64::MAX` instead, which the caller's minimum leaves alone.
+    let walk = |base: &std::path::Path, path: &str, limit: &str, usage: &str| -> Option<u64> {
+        base.join(path.trim_start_matches('/'))
+            .ancestors()
+            .take_while(|directory| directory.starts_with(base))
+            .filter_map(|directory| {
+                let limit = read(directory.join(limit))?;
+                Some(limit.saturating_sub(read(directory.join(usage))?))
+            })
+            .min()
+    };
+    let v2_path = own
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .unwrap_or_default();
+    walk(root, v2_path, "memory.max", "memory.current").or_else(|| {
+        let v1_path = own
+            .lines()
+            .find_map(|line| {
+                let mut parts = line.splitn(3, ':');
+                let _id = parts.next()?;
+                let controllers = parts.next()?;
+                let path = parts.next()?;
+                controllers
+                    .split(',')
+                    .any(|controller| controller == "memory")
+                    .then_some(path)
+            })
+            .unwrap_or_default();
+        walk(
+            &root.join("memory"),
+            v1_path,
+            "memory.limit_in_bytes",
+            "memory.usage_in_bytes",
+        )
+    })
+}
+
 /// Resolve the `--pipeline_depth` value: `0` is `crate::pipeline::PIPELINE_DEPTH`.
 /// The flag's parser bounds the value, so it fits a `usize` on every target.
 pub(crate) fn resolve_pipeline_depth(raw: u64) -> usize {
@@ -3016,6 +3130,35 @@ mod tests {
             std::os::unix::fs::symlink(&file, &link).unwrap();
             assert_eq!(regular_file_bytes(link.to_str().unwrap()), Some(5));
         }
+    }
+
+    /// Under `--auto_buffer_size` a batch holds 500 variants per thread between
+    /// 5000 and 50000, as many as an eighth of the available memory holds at
+    /// 800 kB a variant, and 5000 where the memory is unknown; without the flag it
+    /// holds `--buffer_size` records, 5000 unless given.
+    #[test]
+    fn a_batch_is_sized_from_the_threads_and_the_memory_under_auto_buffer_size() {
+        let plenty = Some(1024 * 1024 * 1024 * 1024);
+        assert_eq!(batch_size_for(1, plenty), 5000);
+        assert_eq!(batch_size_for(16, plenty), 8000);
+        assert_eq!(batch_size_for(48, plenty), 24_000);
+        assert_eq!(batch_size_for(192, plenty), 50_000);
+        // 128 GB hold 16 GB of batch: 20000 variants at 800 kB.
+        assert_eq!(batch_size_for(48, Some(128_000_000_000)), 20_000);
+        assert_eq!(batch_size_for(48, Some(16_000_000_000)), 5000);
+        assert_eq!(batch_size_for(48, None), 5000);
+        assert_eq!(batch_size_for(0, plenty), 5000);
+
+        let config = |argv: &[&str]| Config::from_argv(argv.iter().copied());
+        assert_eq!(config(&["vep"]).unwrap().batch_size(48), 5000);
+        for given in ["0", "7", "200000"] {
+            let run = config(&["vep", "--buffer_size", given]).unwrap();
+            assert_eq!(run.batch_size(48).to_string(), given);
+        }
+        let auto = config(&["vep", "--auto_buffer_size"]).unwrap();
+        assert!((5000..=24_000).contains(&auto.batch_size(48)));
+        let both = config(&["vep", "--auto_buffer_size", "--buffer_size", "7"]).unwrap();
+        assert!(both.batch_size(48) >= 5000);
     }
 
     /// `0` on each numeric runtime knob is the built-in value; any other value
@@ -5662,6 +5805,55 @@ mod tests {
         assert_eq!(
             FlagState::implied_by("individual_zyg"),
             ["allow_non_variant"]
+        );
+    }
+
+    /// The headroom of a process is the least of the limits set on its cgroup v2
+    /// directory and those above it; `max` sets none, and a path the mount lacks,
+    /// as a container's own view of it does, falls back to the mount's top.
+    #[test]
+    fn the_cgroup_headroom_is_the_least_of_the_limits_above_the_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let set = |at: &str, max: &str, current: &str| {
+            std::fs::create_dir_all(root.join(at)).unwrap();
+            std::fs::write(root.join(at).join("memory.max"), max).unwrap();
+            std::fs::write(root.join(at).join("memory.current"), current).unwrap();
+        };
+        let own = "1:name=systemd:/other\n0::/slurm/job_42/step_0\n";
+        assert_eq!(cgroup_headroom(root, own), None);
+        set("slurm/job_42/step_0", "max\n", "100\n");
+        assert_eq!(cgroup_headroom(root, own), None);
+        set("slurm/job_42", "9000\n", "1000\n");
+        set("slurm", "50000\n", "2000\n");
+        assert_eq!(cgroup_headroom(root, own), Some(8000));
+        assert_eq!(cgroup_headroom(root, "0::/\n"), None);
+        set("", "700\n", "900\n");
+        assert_eq!(cgroup_headroom(root, "0::/host/only\n"), Some(0));
+    }
+
+    /// The headroom of a cgroup v1 mount is the least of the limits set on its
+    /// `memory` directory and those above it where no v2 directory sets one,
+    /// falling back to the mount's top when the mount lacks the nested path.
+    #[test]
+    fn a_cgroup_v1_limit_is_read_where_v2_sets_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = dir.path().join("memory");
+        let set = |at: &str, limit: &str, usage: &str| {
+            let path = memory.join(at);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("memory.limit_in_bytes"), limit).unwrap();
+            std::fs::write(path.join("memory.usage_in_bytes"), usage).unwrap();
+        };
+        set("", "5000\n", "1500\n");
+        set("slurm/job_42", "2000\n", "400\n");
+        assert_eq!(
+            cgroup_headroom(dir.path(), "4:cpu,memory:/slurm/job_42/step_0\n0::/\n"),
+            Some(1600)
+        );
+        assert_eq!(
+            cgroup_headroom(dir.path(), "4:memory:/host/only\n0::/\n"),
+            Some(3500)
         );
     }
 
